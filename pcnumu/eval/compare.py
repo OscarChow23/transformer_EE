@@ -2,7 +2,7 @@
 """Compare finished TransformerEE models.
 
     python -I pcnumu/eval/compare.py runs --out-dir DIR --run "r04|.../result.csv" --run "r05 S3|r05.json|3"
-    python -I pcnumu/eval/compare.py regional --horn fhc --sample 3 --out-dir ANALYSIS/regional-comparison-vN
+    python -I pcnumu/eval/compare.py regional --horn fhc --sample 3 --out-dir ANALYSIS/regional-comparison-vN [--cuts v2]
     python -I pcnumu/eval/compare.py render ANALYSIS/regional-comparison-vN/fhc/s3 [.../rhc/s3]
 
 runs      like-for-like metrics of any runs, each on its own test events (not paired). Each --run is
@@ -14,8 +14,13 @@ regional  r05/r06/r08/r09 on the same held-out events of one horn and sample: re
           (definitions: pcnumu/core/regional.py). Model folders come from each trial's saved scorecard.
           --sample 23 pools samples 2 and 3. Writes OUT/<horn>/s<sample>/{summary.json, summary.csv, counts.csv, checks.json}; refuses to
           overwrite. Nothing is written if a check fails.
-render    plots and comparison.md from regional summary.json files only (no metric is computed). Pass the
-          FHC and RHC folders of one sample together for shared y scales. Derived files are regenerated.
+          --cuts v2 (plan: pcnumu-analysis/plans/regional-comparison-v2-20261117/) adds fine reco bins
+          1-4 GeV, oscillation at Asimov Z (pcnumu/core/oscillation.py; FHC nu_mu, RHC anti-nu_mu), window
+          totals for reco [1, 3) (headline) and [1, 4) (legacy), raw counts for sparse bins, an exact
+          check against the v1 summary in --v1-dir, and an oscillation-point sensitivity table.
+render    plots and comparison.md from regional summary.json files only (no metric is computed; the v2
+          P(nu_mu -> nu_mu) curve is drawn from the recorded parameters). Pass the FHC and RHC folders of
+          one sample together for shared y scales. Derived files are regenerated.
 """
 import argparse
 import csv
@@ -29,16 +34,28 @@ import numpy as np
 import polars as pl
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from pcnumu.core import data, plots, regional as rg, report, style  # noqa: E402
+from pcnumu.core import data, oscillation as osc, plots, regional as rg, report, style  # noqa: E402
 from pcnumu.core.metrics import (WINDOW, ellipse_axes, ellipse_fraction, in_headline_window,  # noqa: E402
                                  inside_ellipse, relative_error, stats)
 
 RUNS_ROOT = "/data/nova/chow/pcnumu-runs"
+V1_DIR = "/data/nova/chow/pcnumu-analysis/studies/20261116_regional-comparison-v1"
 MODELS = [("r05", "r05_v3data-allsamples_v3features"), ("r06", "r06_flat-alpha001"),
           ("r08", "r08_per-sample-flat"), ("r09", "r09_per-sample-flat-r05shares")]
 REFERENCE = "r05"
 REGIONAL_SCHEMA = "pcnumu-regional-comparison/1"
+REGIONAL_SCHEMA_V2 = "pcnumu-regional-comparison/2"
 TARGETS = ["trueE", "trueLepE"]
+# Prototype (17 Nov, throwaway scratchpad script, 4000-point interpolation grid): FHC S3 oscillated totals of
+# all sources >= 4 GeV into reco [1, 4), rounded to 0.01 percentage points. Sanity check only, +-0.01 pp.
+PROTOTYPE_FHC_S3_LEGACY_OSC_PCT = {"r05": 13.73, "r06": 9.11, "r08": 17.93, "r09": 18.16}
+PROTOTYPE_TOL_PP = 0.01
+# D4: headline window totals at nearby oscillation points (point values only, no bootstrap).
+SENSITIVITY = [("dm32_2.38e-3", dict(dm32=2.38e-3)), ("dm32_2.50e-3", dict(dm32=2.50e-3)),
+               ("ss23_0.45", dict(ss23=0.45))]
+CAVEAT = ("nu_mu-only MC, oscillated at NOvA 2024 best fit (Asimov Z; 3-flavour, constant-density matter); "
+          "no backgrounds (NC, nu_e, nu_tau, cosmics), no event weights, not POT-normalised; "
+          "bands are MC statistics only.")
 
 
 # ======================= runs =======================
@@ -196,7 +213,56 @@ def legacy_check(mod, smp_all, true_all, axes, sample):
     return dict(name=f"1 legacy reproduction {mod['label']} S{sample}", passed=bool(ok), detail=detail)
 
 
+def v2_checks(a, point, events, weights, t, ref_fp, cuts):
+    """Checks that only a v2 run makes: exact v1 reproduction, prototype sanity (FHC S3), oscillation
+    weights in [0, 1], and empty-bin warnings (never a failure)."""
+    out = []
+    v1_path = os.path.join(a.v1_dir, a.horn, f"s{a.sample}", "summary.json")
+    if not os.path.exists(v1_path):
+        out.append(dict(name="6 v1 reproduction (exact)", passed=False, detail=f"missing {v1_path}"))
+    else:
+        v1 = json.load(open(v1_path))
+        problems, n = rg.v1_reproduction(point, v1["results"], cuts)
+        if v1["provenance"]["test_fingerprint_sha256"] != ref_fp:
+            problems.append("v1 summary has a different test-set fingerprint")
+        out.append(dict(name="6 v1 reproduction (exact)", passed=not problems,
+                        detail=dict(v1_summary=v1_path, v1_summary_sha256=data.sha256_file(v1_path),
+                                    values_compared=n, problems=problems or "none")))
+    w = weights["osc"]
+    out.append(dict(name="7 oscillation weights finite and in [0, 1]",
+                    passed=bool(np.all(np.isfinite(w)) and w.min() >= 0 and w.max() <= 1 + 1e-9),
+                    detail=dict(min=float(w.min()), max=float(w.max()), mean=float(w.mean()))))
+    if a.horn == "fhc" and a.sample == "3":
+        lk = rg.wkey(cuts["legacy_destination"])
+        all_k = rg.wkey(cuts["migration_all"])
+        got = {m: 100 * point[m][rg.vkey("window", "osc", all_k, lk)] for m in point}
+        diff = {m: abs(got[m] - PROTOTYPE_FHC_S3_LEGACY_OSC_PCT[m]) for m in got if m in PROTOTYPE_FHC_S3_LEGACY_OSC_PCT}
+        out.append(dict(name="8 prototype sanity, FHC S3 legacy oscillated totals (+-0.01 pp)",
+                        passed=all(d <= PROTOTYPE_TOL_PP for d in diff.values()),
+                        detail=dict(got_pct=got, prototype_pct=PROTOTYPE_FHC_S3_LEGACY_OSC_PCT, abs_diff_pp=diff)))
+    warn = rg.empty_bin_warnings(point, cuts)
+    out.append(dict(name="9 empty reco bins (warning only)", passed=True, detail=warn or "none"))
+    return out
+
+
+def sensitivity_table(t, events, cuts, anti):
+    """D4: {point name: {model: headline-window total of all sources}} at nearby oscillation points
+    (point values only)."""
+    key = lambda name: rg.vkey("window", name, rg.wkey(cuts["migration_all"]), rg.wkey(cuts["headline_destination"]))  # noqa: E731
+    out = {}
+    for name, change in SENSITIVITY:
+        w = osc.p_mumu(t, osc.with_params(osc.ASIMOV_Z, **change), antineutrino=anti, matter=True)
+        out[name] = {label: rg.jnum(rg.binned_migration(t, e["p"], w, cuts, name)[key(name)])
+                     for label, e in events.items()}
+    return out
+
+
 def cmd_regional(a):
+    if a.truth_status == "verified" and not a.truth_evidence.strip():
+        sys.exit("--truth-status verified needs --truth-evidence (where the exporter's truth selection is shown)")
+    cuts = rg.CUT_SETS[a.cuts]
+    rg.check_cuts(cuts)
+    v2 = rg.has_bins(cuts)
     out = os.path.join(a.out_dir, a.horn, f"s{a.sample}")
     if os.path.exists(out):
         sys.exit(f"refusing to overwrite {out}; choose a new version directory")
@@ -221,27 +287,41 @@ def cmd_regional(a):
         p, pmu = mod["pred_all"]["trueE"][sel], mod["pred_all"]["trueLepE"][sel]
         r, rmu = relative_error(p, t), relative_error(pmu, tmu)
         events[mod["label"]] = dict(p=p, r=r, inside=inside_ellipse(100 * r, 100 * rmu, a_pct, b_pct))
-    point = {label: rg.model_metrics(t, e["r"], e["inside"], e["p"]) for label, e in events.items()}
-    checks += rg.count_checks(point, t)
+    weights, anti = None, a.horn == "rhc"
+    if v2:
+        weights = dict(unosc=np.ones(t.size), osc=osc.p_mumu(t, osc.ASIMOV_Z, antineutrino=anti, matter=True))
+    point = {label: rg.model_metrics(t, e["r"], e["inside"], e["p"], cuts, weights) for label, e in events.items()}
+    checks += rg.count_checks(point, t, cuts)
+    boundaries = (0.5, 1, 1.5, 2.5, 3, 4, 6)
+    if v2:
+        boundaries = tuple(sorted(set(boundaries) | set(cuts["reco_bins"])))
     checks.append(dict(name="2/4 boundaries and availability", passed=True,
                        detail=dict(events_exactly_at_boundaries={f"{b:g}": int(np.sum(t == b))
-                                                                 for b in (0.5, 1, 1.5, 2.5, 3, 4, 6)},
+                                                                 for b in boundaries},
                                    n_sample=int(t.size), true_min=float(t.min()), true_max=float(t.max()),
                                    n_true_ge_4=int(np.sum(t >= 4)), n_true_ge_6=int(np.sum(t >= 6)),
                                    n_true_below_0p5=int(np.sum(t < 0.5)))))
+    if v2:
+        checks += v2_checks(a, point, events, weights, t, ref["fp"], cuts)
     failed = [c for c in checks if not c["passed"]]
     if failed:
         print(json.dumps(failed, indent=2, default=str))
         sys.exit(f"{len(failed)} pilot checks failed; nothing written")
 
-    reps = rg.paired_bootstrap(t, events, a.n_boot, a.seed, progress=lambda i: print(f"  bootstrap {i}/{a.n_boot}"))
-    results, paired = rg.summarise(point, reps, REFERENCE)
+    reps = rg.paired_bootstrap(t, events, a.n_boot, a.seed, cuts,
+                               progress=lambda i: print(f"  bootstrap {i}/{a.n_boot}"), weights=weights)
+    results, paired = rg.summarise(point, reps, REFERENCE, cuts)
     data_path = models[0]["cfg"]["data_path"]
     print("hashing dataset ...")
+    weights_text = "unit event weights"
+    if v2:
+        weights_text = ("unit event weights; 'osc' quantities weight each event by P(nu_mu -> nu_mu) at its true "
+                        "energy (anti-nu_mu for RHC); the dataset's `weight` column is not applied (decision D3)")
     summary = dict(
-        schema=REGIONAL_SCHEMA, created=datetime.datetime.now().isoformat(timespec="seconds"),
+        schema=REGIONAL_SCHEMA_V2 if v2 else REGIONAL_SCHEMA,
+        created=datetime.datetime.now().isoformat(timespec="seconds"),
         horn=a.horn, sample=a.sample, reference_model=REFERENCE, models=[m["label"] for m in models],
-        cuts=rg.CUTS, units="fractions (display x100 as percent)", weights="unit event weights",
+        cuts=cuts, units="fractions (display x100 as percent)", weights=weights_text,
         quantile_convention="numpy.quantile default (linear) via pcnumu.core.metrics.stats()",
         bootstrap=dict(n_boot=a.n_boot, seed=a.seed, rng="numpy default_rng", method="paired event bootstrap within "
                        "horn/sample: one resample of events per replicate, shared by all models; every statistic, "
@@ -263,6 +343,18 @@ def cmd_regional(a):
                                 for m in models]),
         results=results, paired_diff_vs_reference=paired, checks=checks,
     )
+    if v2:
+        summary.update(
+            oscillation=osc.describe(osc.ASIMOV_Z, anti),
+            oscillation_sensitivity=sensitivity_table(t, events, cuts, anti),
+            truth_population=dict(status=a.truth_status, evidence=a.truth_evidence,
+                                  assumption="every event is a true nu_mu CC (FHC) / anti-nu_mu CC (RHC) "
+                                             "interaction; NC events, if present, should not be oscillated"),
+            event_weight_column="not applied (decision D3; meaning to be confirmed)",
+            display=dict(low_count=rg.LOW_COUNT, upper_limit="one-sided 84% Clopper-Pearson for 0 observed",
+                         sparse_band="Wilson 68% on raw counts, scaled to the weighted fraction"),
+            caveat=CAVEAT,
+        )
     os.makedirs(out)
     with open(os.path.join(out, "summary.json"), "w") as f:
         f.write(json.dumps(summary, indent=1, allow_nan=False) + "\n")
@@ -270,27 +362,25 @@ def cmd_regional(a):
         f.write(json.dumps(checks, indent=1, default=str) + "\n")
     with open(os.path.join(out, "summary.csv"), "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["horn", "sample", "model", "metric", "window", "value", "lo68", "hi68", "n_undefined_reps"])
-        for label, res in results.items():
-            for k, e in res.items():
-                w.writerow([a.horn, a.sample, label, *k.split("|"), e["value"], e["lo68"], e["hi68"], e["n_undefined_reps"]])
-    dk = rg.wkey(rg.CUTS["reco_destination"])
+        w.writerow(rg.csv_header(cuts))
+        w.writerows(rg.csv_rows(results, a.horn, a.sample, cuts))
+    dk = rg.wkey(cuts["reco_destination"])
     with open(os.path.join(out, "counts.csv"), "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["model", "source_true_window", "N_S", "m_S_into_reco_" + dk, "below_D", "above_D", "N_D",
                     "migration_rate", "contribution", "bootstrap_limited"])
         for label in results:
             pm = point[label]
-            for sw in rg.source_windows():
+            for sw in rg.source_windows(cuts):
                 k = rg.wkey(sw)
                 w.writerow([label, k, pm[f"N_S|{k}"], pm[f"m_S|{k}"], pm[f"below_D|{k}"], pm[f"above_D|{k}"],
                             pm[f"N_D|{dk}"], pm[f"migration_rate|{k}"], pm[f"contribution|{k}"],
                             results[label][f"migration_rate|{k}"]["bootstrap_limited"]])
         w.writerow([])
         w.writerow(["window_kind", "true_window", "n_events"])
-        for wd in rg.stat_windows():
+        for wd in rg.stat_windows(cuts):
             w.writerow(["bias/resolution", rg.wkey(wd), point[REFERENCE][f"n|{rg.wkey(wd)}"]])
-        for wd in rg.CUTS["ellipse_windows"]:
+        for wd in cuts["ellipse_windows"]:
             w.writerow(["ellipse", rg.wkey(wd), point[REFERENCE][f"ellipse_n|{rg.wkey(wd)}"]])
     print(f"wrote {out}")
 
@@ -492,6 +582,125 @@ def render_md(s, summary_sha):
     return "\n".join(L)
 
 
+# ----- v2 (fine reco bins, oscillation) -----
+YLIM_BINNED = (0.01, 100.0)  # percent; fixed for every case (decided 18 Nov) so all plots compare directly
+
+
+def draw_binned(ax, s, S):
+    """Per model: central contam only (Oscar, 18 Nov: bands omitted for clarity), oscillated bold and
+    unoscillated faint; bins with no source events are left blank (they live in comparison.md)."""
+    e = np.asarray(s["cuts"]["reco_bins"], float)
+    for i, m in enumerate(s["models"]):
+        st = style.SERIES[i]
+        for wt, lw, alpha in (("unosc", 1.0, 0.35), ("osc", 1.8, 1.0)):
+            ents = [s["results"][m][rg.vkey("contam", wt, rg.wkey(S), rg.wkey(bw))] for bw in rg.reco_bin_windows(s["cuts"])]
+            y = np.array([100 * x["value"] if x["band_method"] in ("bootstrap", "wilson_raw_counts_scaled") else np.nan
+                          for x in ents])
+            ax.stairs(y, e, baseline=None, color=st["color"], ls=st["ls"], lw=lw, alpha=alpha,
+                      label=m if wt == "osc" else None)  # baseline=None: no drops to the floor beside gaps
+
+
+def contamination_figure(s, d):
+    c = s["cuts"]
+    fig, axes = style.figure(ncols=2, size=(6.4, 5.6))
+    for ax, S in zip(axes, c["migration_sources"]):
+        draw_binned(ax, s, S)
+        ax.set_xlim(c["reco_bins"][0], c["reco_bins"][-1])
+        ax.set_yscale("log")
+        ax.set_ylim(*YLIM_BINNED)
+        style.header(ax, "", f"{style.HORN[s['horn']]} · {sample_label(s['sample'])} · osc. Asimov Z")
+        style.labels(ax, style.E_RECO, f"Fraction of reco bin with {tex(S)} [%]")
+    axes[0].legend(loc="upper left", title="bold: oscillated\nfaint: unoscillated", title_fontsize=10)
+    fig.tight_layout()
+    style.save(fig, d, "contamination", caption=(
+        f"Fraction of each reconstructed-energy bin whose true energy is in the source range (left 4-6 GeV, "
+        f"right >= 6 GeV), per model, {style.HORN[s['horn']]} {sample_label(s['sample'])} test events; bold "
+        "oscillated at Asimov Z, faint unoscillated. MC statistical uncertainties are omitted for clarity; bins "
+        "with no source events are left blank (intervals and upper limits in comparison.md). "
+        f"{CAVEAT} Truth population: {s['truth_population']['status']}."))
+
+
+def fmt_small(v):
+    return f"{v:.2f}" if abs(v) >= 0.1 else f"{v:.3g}"
+
+
+def fmt_pct(x):
+    """A stored fraction as percent; None (undefined, e.g. an empty window) as 'undefined'."""
+    return "undefined" if x is None else fmt_small(100 * x)
+
+
+def binned_cell(e):
+    """Contam as shown in tables: value [band], '< limit' for empty bins, † for 1-9 source events."""
+    if e["band_method"] == "undefined":
+        return "undefined"
+    if e["band_method"] == "upper_limit_84":
+        return f"< {fmt_small(100 * e['upper84'])}"
+    lo, hi = e["band68"] if e["band68"] and None not in e["band68"] else (None, None)
+    band = f" [{fmt_small(100 * lo)}, {fmt_small(100 * hi)}]" if lo is not None else ""
+    return fmt_small(100 * e["value"]) + band + ("†" if e["bootstrap_limited"] else "")
+
+
+def render_md_v2(s, summary_sha):
+    c, ms, ref, R = s["cuts"], s["models"], s["reference_model"], s["results"]
+    table = report.table
+    n = lambda w, k="n": f"{R[ref][f'{k}|{rg.wkey(w)}']['value']:,}"  # noqa: E731
+    hk, all_k = rg.wkey(c["headline_destination"]), rg.wkey(c["migration_all"])
+    srcs, wts = c["migration_sources"] + [c["migration_all"]], ("unosc", "osc")
+    tp = s["truth_population"]
+    stat = lambda name, metric, wins, nk="n": ["", f"## {name}", "", table(  # noqa: E731
+        ["Model"] + [f"{txt(w)} (N={n(w, nk)})" for w in wins], [[m] + [cell(get(s, m, metric, w)) for w in wins] for m in ms])]
+    L = [f"# Regional comparison v2: {s['horn'].upper()} {sample_label(s['sample'])}", "",
+         f"Generated by `pcnumu/eval/compare.py render` from `summary.json` (sha256 `{summary_sha[:16]}`, created "
+         f"{s['created']}); do not edit by hand. {s['caveat']} Truth population: **{tp['status']}**"
+         + ("" if tp["status"] == "verified" else " (oscillated numbers not for use outside the group yet)") + ".",
+         f"Percent; brackets = 68% paired-bootstrap interval ({s['bootstrap']['n_boot']} resamples); † = fewer than "
+         f"{s['display']['low_count']} source events (Wilson band on raw counts); '< x' = no source events, 84% upper "
+         "limit. Resolution, bias and ellipse use the unoscillated test spectrum."]
+    L += stat("Resolution [%]", "resolution", c["resolution_windows"]) + stat("Bias [%]", "bias", c["bias_windows"]) \
+        + stat("Ellipse fraction [%]", "ellipse_fraction", c["ellipse_windows"], "ellipse_n")
+    for dest, label in ((c["headline_destination"], "headline"), (c["legacy_destination"], "legacy v1 window")):
+        dk = rg.wkey(dest)
+        L += ["", f"## Feed-down into reco {txt(dest)} ({label}) [%]", "", table(
+            ["Model"] + [f"{txt(S)} {wt}" for S in srcs for wt in wts] + [f"k {txt(S)}" for S in srcs],
+            [[m] + [cell(R[m][rg.vkey("window", wt, rg.wkey(S), dk)]) for S in srcs for wt in wts]
+             + [R[m][rg.vkey("window", "unosc", rg.wkey(S), dk)]["k"] for S in srcs] for m in ms])]
+    P, sens = s["paired_diff_vs_reference"], s["oscillation_sensitivity"]
+    L += ["", f"## Difference vs {ref}, reco {txt(c['headline_destination'])} [percentage points]", "", table(
+        ["Model"] + [f"{txt(S)} {wt}" for S in srcs for wt in wts],
+        [[m] + [cell(P[m][rg.vkey("window", wt, rg.wkey(S), hk)]) for S in srcs for wt in wts] for m in ms if m != ref])]
+    L += ["", f"## Oscillation-point sensitivity, reco {txt(c['headline_destination'])}, all sources [%] "
+              "(point values)", "", table(
+        ["Model", "Asimov Z"] + list(sens),
+        [[m, fmt_pct(R[m][rg.vkey("window", "osc", all_k, hk)]["value"])]
+         + [fmt_pct(sens[x][m]) for x in sens] for m in ms])]
+    for S in c["migration_sources"]:
+        sk = rg.wkey(S)
+        L += ["", f"## Fraction of each reco bin with true {txt(S)} [%]: oscillated [band] (unoscillated) k/K", "",
+              table(["Reco bin (GeV)"] + ms, [[bk] + [
+                  f"{binned_cell(R[m][rg.vkey('contam', 'osc', sk, bk)])} "
+                  f"({binned_cell(R[m][rg.vkey('contam', 'unosc', sk, bk)])}) "
+                  f"{R[m][rg.vkey('k', '-', sk, bk)]['value']}/{R[m][rg.vkey('K', '-', '-', bk)]['value']}"
+                  for m in ms] for bk in [rg.wkey(bw) for bw in rg.reco_bin_windows(c)]])]
+    L += ["", "## Checks", ""] + [f"- {'pass' if ck['passed'] else 'FAIL'}: {ck['name']}" for ck in s["checks"]]
+    L += ["", f"Code `{s['provenance']['code']['commit']}` (dirty: {s['provenance']['code']['dirty']}); "
+              f"test-set fingerprint `{s['provenance']['test_fingerprint_sha256'][:12]}`.", ""]
+    return "\n".join(L)
+
+
+def render_v2(loaded):
+    style.use()
+    sp = [x for x in plot_specs(loaded[0][1]["cuts"]) if x[0] != "migration_rate"]
+    shared = {name: limits([series(s, metric, windows, nm) for _, s, _ in loaded], zero)
+              for name, _, _, metric, windows, nm, zero in sp}
+    for d, s, sha in loaded:
+        for name, title, ylabel, metric, windows, nm, zero in sp:
+            grouped(s, d, name, title, ylabel, series(s, metric, windows, nm), shared[name], zero)
+        contamination_figure(s, d)
+        with open(os.path.join(d, "comparison.md"), "w") as f:
+            f.write(render_md_v2(s, sha))
+        print(f"rendered {d}")
+
+
 def cmd_render(a):
     loaded = []
     for d in a.dirs:
@@ -499,6 +708,10 @@ def cmd_render(a):
         loaded.append((d, json.loads(raw), hashlib.sha256(raw).hexdigest()))
     if len({s["sample"] for _, s, _ in loaded}) > 1:
         sys.exit("pass folders of one sample only (shared scales are per sample)")
+    if len({rg.has_bins(s["cuts"]) for _, s, _ in loaded}) > 1:
+        sys.exit("pass folders of one cut set only (v1 and v2 summaries render differently)")
+    if rg.has_bins(loaded[0][1]["cuts"]):
+        return render_v2(loaded)
     style.use()
     sp = plot_specs(loaded[0][1]["cuts"])
     shared = {name: limits([series(s, metric, windows, nm) for _, s, _ in loaded], zero)
@@ -529,6 +742,12 @@ def main():
     p.add_argument("--runs-root", default=RUNS_ROOT)
     p.add_argument("--n-boot", type=int, default=500)
     p.add_argument("--seed", type=int, default=20261116)
+    p.add_argument("--cuts", choices=sorted(rg.CUT_SETS), default="v1",
+                   help="v1 = the 16 Nov pilot (default, reproduces v1); v2 = fine reco bins + oscillation")
+    p.add_argument("--v1-dir", default=V1_DIR, help="v2 only: v1 version directory to reproduce exactly")
+    p.add_argument("--truth-status", default="unverified", choices=["unverified", "verified"],
+                   help="v2 only: has Oscar verified the exporter's truth selection (nu_mu CC only)?")
+    p.add_argument("--truth-evidence", default="", help="v2 only: where the truth-selection evidence is")
     p.set_defaults(fn=cmd_regional)
     p = sp.add_parser("render", help="plots and comparison.md from regional summary.json files")
     p.add_argument("dirs", nargs="+", help="folders holding summary.json (same sample, FHC and/or RHC)")

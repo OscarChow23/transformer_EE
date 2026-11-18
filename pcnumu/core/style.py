@@ -30,7 +30,7 @@ SERIES = [  # runs or models compared in one figure, in order
     dict(color="#000000", marker="o", ls="-"), dict(color="#0b5fbf", marker="s", ls="--"),
     dict(color="#c81e1e", marker="^", ls="-."), dict(color="#2e7d32", marker="v", ls=":"),
     dict(color="#7b3294", marker="D", ls=(0, (5, 1)))]
-BARS = ["#0b5fbf", "#c81e1e", "#2e7d32"]  # grouped/stacked bars: first, second, third series
+BARS = ["#0b5fbf", "#c81e1e", "#2e7d32", "#7b3294"]  # grouped/stacked bars, in series order
 SAMPLE_STYLE = {  # sample -> line style; the long label is the legend text
     "1": dict(color="#2f5d9e", marker="o", ls="-", label="S1: contained"),
     "2": dict(color="#b8741a", marker="s", ls="-", label=r"S2: peripheral, $\mu$ contained"),

@@ -22,7 +22,7 @@ import yaml
 
 RUNS_ROOT = "/data/nova/chow/pcnumu-runs"
 REPO_URL = "https://github.com/OscarChow23/transformer_EE"
-REGIONAL = "/data/nova/chow/pcnumu-analysis/studies/20261116_regional-comparison-v1"
+REGIONAL = "/data/nova/chow/pcnumu-analysis/studies/20261117_regional-comparison-v2"
 HORNS = ["fhc", "rhc"]
 SAMPLES = ["1", "2", "3", "all"]
 
@@ -144,6 +144,21 @@ def regional_sections(root):
             md += ["Samples 2 and 3 pooled: test events combined at MC proportions, unit weights.", ""]
         md += ["**Resolution [%]** (`resolution.png`)", ""] + tab("resolution", c["resolution_windows"], "n")
         md += ["**Bias [%]** (`bias.png`)", ""] + tab("bias", c["bias_windows"], "n", signed=True)
+        if "reco_bins" in c:  # v2: headline feed-down table; oscillated only once the truth population is verified
+            hk, srcs = wkey(c["headline_destination"]), c["migration_sources"] + [c["migration_all"]]
+            wts = ["unosc"] + (["osc"] if all(S[h]["truth_population"]["status"] == "verified"
+                                              and S[h]["truth_population"]["evidence"].strip() for h in HORNS) else [])
+            head = ["model"] + [f"{h.upper()} {wtxt(w)} {wt}" for h in HORNS for wt in wts for w in srcs]
+            rows = [[f"[[#{trials[m]}\\|{m}]]"] + [regional_cell(S[h]["results"][m][f"window|{wt}|{wkey(w)}|{hk}"], False)
+                                                    for h in HORNS for wt in wts for w in srcs] for m in models]
+            md += [f"**Feed-down into reco {wtxt(c['headline_destination'])} [%]** (`contamination.png`): share of "
+                   "the reco window from each true source" + ("" if "osc" in wts else "; oscillated values withheld "
+                   "until the truth population is verified"), "",
+                   "| " + " | ".join(head) + " |", "|---|" + "---:|" * (len(head) - 1)] + \
+                  ["| " + " | ".join(r) + " |" for r in rows] + [""]
+            md += ["*Companion: ellipse fraction [%]* (`ellipse.png`)", ""] + \
+                tab("ellipse_fraction", c["ellipse_windows"], "ellipse_n")
+            continue
         md += [f"**Migration rate into reco {dest} [%]** (`migration_rate.png`): share of each true-energy "
                "source that is reconstructed in the window", ""] + tab("migration_rate", c["migration_sources"], "N_S")
         md += [f"**Migration contribution to reco {dest} [%]** (`migration_contribution.png`): share of the "
