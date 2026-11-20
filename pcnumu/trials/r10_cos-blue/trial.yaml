@@ -1,0 +1,14 @@
+# 20 Nov 2026: r08 plus a cyclic learning rate, nothing else (r08 comparisons, arm 1;
+# plan pcnumu-analysis/plans/r08-comparisons-20261119/plan.md). FHC screen; r08's early stopping kept.
+trial: r10_cos-blue
+status: planned
+baseline: r08_per-sample-flat
+hypothesis: >-
+  Blue: LR = 1e-4 * 10^(0.7 cos(2 pi (t - 5)/10)), 2e-5 to 5e-4, low at epochs 0, 10, ..., 50. Purpose: run-to-run stability (less late-epoch validation jitter, early stops not set off by
+  noise); a resolution change must beat the 1-3 GeV noise floor. Single seed.
+horns: [fhc]
+add:
+  lr_scheduler: {form: log, amplitude: 0.7, period_epochs: 10, peak_epoch: 5}
+resources:
+  mem: 80G
+  time: "10:00:00"  # r08 took about 8.2 min/epoch; 50 epochs about 6.8 h

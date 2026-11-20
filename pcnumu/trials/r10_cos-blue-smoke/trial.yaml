@@ -1,0 +1,17 @@
+# Smoke test of r10_cos-blue: the lr_scheduler in a real Slurm job on the 2% smoke file, 2 epochs. Not a physics result.
+trial: r10_cos-blue-smoke
+status: planned
+baseline: r10_cos-blue
+hypothesis: >-
+  The job runs end to end with finite losses, checkpoints and predictions, and train.log shows
+  "lr for next update" 2.71e-05 after epoch 0 and 6.08e-05 after epoch 1 (blue's formula).
+horns: [fhc]
+overrides:
+  model.epochs: 2
+horn_overrides:
+  fhc:
+    data_path: /data/nova/chow/transformerEE/datasets/mprod6_1/training_v3/derived/dataset_transformer_ee_fd_fhc_nonswap_training_v3_split_v3features_smoke.csv
+resources:
+  partition: test   # 2 h limit
+  time: "01:00:00"
+  mem: 32G
