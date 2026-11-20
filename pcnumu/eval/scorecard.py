@@ -93,7 +93,8 @@ def build_scorecard(cfg, model_dir, run_dir, smp, true, pred, fingerprint, losse
                          epoch_numbering="zero-based, as in train.log and checkpoint_metadata.json",
                          epochs_run=len(losses), log_sessions=n_sessions,
                          loss_history="train.log per-epoch lines, last session, rounded to 4 decimals",
-                         early_stopping=meta.get("early_stopping")),
+                         early_stopping=meta.get("early_stopping"),
+                         **({"pick": meta["pick"]} if "pick" in meta else {})),  # set by pcnumu/eval/pick_epoch.py
         "provenance": dict(hashes={name: data.sha256_file(p) for name, p in files.items() if os.path.exists(p)},
                            scorecard_script_sha256=data.sha256_file(os.path.abspath(__file__)),
                            code_sha256=data.code_hashes(os.path.abspath(__file__)),
@@ -140,12 +141,14 @@ def render_md(sc, targets):
     tr = sc["training"]
     L += ["## Training", "", f"best validation loss {tr['best_validation_loss']:.6f} at epoch {tr['best_epoch']} "
           f"(zero-based) of {tr['epochs_run']} run; log sessions: {tr['log_sessions']}", "",
+          *([f"picked after training by rule `{tr['pick']['rule']}` ({tr['pick']['objective']} = "
+             f"{tr['pick']['objective_value']!r})", ""] if "pick" in tr else []),
           f"code: `{sc['provenance']['code']['commit']}` dirty={sc['provenance']['code']['dirty']}", ""]
     return "\n".join(L)
 
 
 # ---------- plots ----------
-def plot_losses(losses, best_epoch, best_loss, out):
+def plot_losses(losses, best_epoch, best_loss, out, what="Best checkpoint"):
     with open(os.path.join(out, "loss_history.csv"), "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["epoch", "train_loss", "valid_loss"])
@@ -159,7 +162,7 @@ def plot_losses(losses, best_epoch, best_loss, out):
     # Best epoch from checkpoint_metadata.json: the log's 4-decimal losses can tie.
     ax.axvline(best_epoch, color=style.MUTED, lw=1, ls=":")
     style.labels(ax, "Epoch (zero-based)", "Loss")
-    style.tag(ax, f"Best checkpoint: epoch {best_epoch}\nvalidation loss {best_loss:.6f}", loc="lower left")
+    style.tag(ax, f"{what}: epoch {best_epoch}\nvalidation loss {best_loss:.6f}", loc="lower left")
     ax.legend(loc="upper right")
     style.save(fig, out, "loss_curves", formats=("png",))
 
@@ -290,8 +293,10 @@ def main():
     with open(os.path.join(out, "peak_metrics.json"), "w") as f:
         f.write(json.dumps(build_peak(smp, true, pred, fingerprint, model_dir), indent=1, sort_keys=True) + "\n")
     style.use()
-    best = json.load(open(os.path.join(model_dir, "checkpoint_metadata.json")))["best_model"]
-    plot_losses(losses, best["epoch"], best["validation_loss"], out)
+    meta = json.load(open(os.path.join(model_dir, "checkpoint_metadata.json")))
+    best = meta["best_model"]
+    what = f"Picked ({meta['pick']['rule']})" if "pick" in meta else "Best checkpoint"
+    plot_losses(losses, best["epoch"], best["validation_loss"], out, what)
     plot_errmaps(smp, true, pred, cfg["target"], out)
     plot_ellipses(smp, true, pred, cfg["target"], sc["ellipse"], out)
     print(f"wrote {out} (scorecard sha256 {digest})")
