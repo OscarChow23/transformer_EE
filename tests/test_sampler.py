@@ -13,8 +13,8 @@ sys.path.insert(0, str(ROOT / "pcnumu/studies/20261119_sampler-target-options"))
 sys.path.insert(0, str(ROOT / "pcnumu/studies/20261120_sampler-trial-spectra"))
 import target_options as T  # noqa: E402
 import trial_spectra as TS  # noqa: E402
-from transformer_ee.train.loss import linear_combination_loss  # noqa: E402
-from transformer_ee.train.train import event_mean  # noqa: E402
+from transformer_ee.train.loss import linear_combination_loss, loss_function  # noqa: E402
+from transformer_ee.train.train import validation_losses  # noqa: E402
 from transformer_ee.utils import sampler as smp  # noqa: E402
 
 COUNTS = "/data/nova/chow/pcnumu-analysis/studies/20261119_sampler-target-options/counts_{}.npz"
@@ -71,10 +71,46 @@ class Rates(unittest.TestCase):
         with self.assertRaises(ValueError):
             smp.rate_table(empty, TRIALS["A"])
 
+    def test_total_preserving_breaks(self):
+        """Move draws between two occupied cells (total unchanged): each invariant must catch its own break."""
+        n = frozen("fhc")
+        def moved(r, a, b, d=0.02):
+            r = r.copy()
+            dr = d * r[a] * n[a]  # draws moved from cell a to cell b
+            r[a] -= dr / n[a]
+            r[b] += dr / n[b]
+            return r
+        cases = [("A", (0, 3), (0, 4)),         # S1 inside its flat range: not flat
+                 ("A", (0, 18), (0, 19)),       # S1 held range above its 5 GeV edge
+                 ("A", (2, 0), (2, 5)),         # S3 tail below 1 GeV
+                 ("A-flat8", (1, 5), (1, 9)),   # flat8 width-and-occupancy share
+                 ("B2n", (1, 18), (1, 19)),     # B2n boosted cells not proportional
+                 ("Ccap10", (2, 12), (2, 13))]  # cap: uncapped cells not proportional
+        for name, a, b in cases:
+            cfg = TRIALS[name]
+            good = smp.rate_table(n, cfg)
+            with self.assertRaises(ValueError, msg=(name, a, b)):
+                smp.check_rates(n, moved(good, a, b), cfg)
+            if cfg["method"] == "A" and "cap" not in cfg:  # the target itself broken: the invariants, not r == rt
+                real = smp.target_rates
+                try:
+                    smp.target_rates = lambda n_, c_, g=moved(good, a, b): g
+                    with self.assertRaises(ValueError, msg=("target", name, a, b)):
+                        smp.check_rates(n, moved(good, a, b), cfg)
+                finally:
+                    smp.target_rates = real
+
+    def test_empty_held_cell_is_valid(self):
+        n = frozen("fhc")
+        n[0, 20] = 0  # S1 6.5-7 GeV: above S1's 5 GeV edge, so it may be empty
+        for name in ("A", "B2n", "Ccap10"):
+            smp.check_rates(n, smp.rate_table(n, TRIALS[name]), TRIALS[name])
+
     def test_bad_configs(self):
         for bad in ({"target": "flat8", "method": "A", "edges": EDGES}, {"target": "edges", "method": "A"},
                     {"target": "edges", "edges": EDGES, "method": "B2n", "cap": 10},
-                    {"target": "edges", "edges": {"1": 5, "2": 6}, "method": "A"}, {"target": "x", "method": "A"}):
+                    {"target": "edges", "edges": {"1": 5, "2": 6}, "method": "A"}, {"target": "x", "method": "A"},
+                    {"target": "flat8", "method": "A", "cap": 0.5}, {"target": "flat8", "method": "A", "cap": float("inf")}):
             with self.assertRaises(ValueError, msg=bad):
                 smp.rate_table(frozen("fhc"), bad)
 
@@ -119,30 +155,58 @@ class Draws(unittest.TestCase):
 
 
 class Reducer(unittest.TestCase):
+    """train.validation_losses, the production validation pass, on unequal batches with a stand-in model."""
     KW = {"coefficients": [1.0, 1.0], "base_loss_names": ["mean absolute percentage error"] * 2}
 
-    def test_short_last_batch(self):
-        rng = np.random.default_rng(2)
-        out, tgt = torch.rand(70, 2) + 0.5, torch.rand(70, 2) + 0.5
-        w = torch.tensor(rng.uniform(0.1, 3, (70, 1)), dtype=torch.float32)
-        w = w / w.mean()
-        sizes = [32, 32, 6]
-        losses, at = [], 0
-        for b in sizes:
-            losses.append(linear_combination_loss(out[at:at + b], tgt[at:at + b], weight=w[at:at + b], **self.KW))
-            at += b
-        whole = linear_combination_loss(out, tgt, weight=w, **self.KW)
-        self.assertAlmostEqual(float(event_mean(losses, sizes)), float(whole), places=5)
-        self.assertNotAlmostEqual(float(torch.mean(torch.tensor(losses))), float(whole), places=3)
+    class Net(torch.nn.Module):
+        def forward(self, vec, sca, msk):  # predictions = the first two scalar columns
+            return sca[:, :2]
 
-    def test_unweighted_and_block_calls(self):
-        out, tgt = torch.rand(8, 2) + 0.5, torch.rand(8, 2) + 0.5
-        wgt = torch.rand(8, 2, dtype=torch.float32)
-        ones = linear_combination_loss(out, tgt, weight=torch.ones_like(wgt[:, 0:1]), **self.KW)
-        self.assertTrue(torch.isfinite(ones))
-        one_col = wgt[:, 1:2]  # the weight-block column alone gives the same loss as the old one-column path
-        self.assertEqual(float(linear_combination_loss(out, tgt, weight=wgt[:, -1:], **self.KW)),
-                         float(linear_combination_loss(out, tgt, weight=one_col, **self.KW)))
+    def batches(self, w, sizes=(32, 32, 6)):
+        rng = np.random.default_rng(2)
+        sca, tgt = (torch.tensor(rng.uniform(0.5, 1.5, (70, 2)), dtype=torch.float32) for _ in range(2))
+        out, at = [], 0
+        for b in sizes:
+            sl = slice(at, at + b)
+            out.append((torch.zeros(b, 1, 1), sca[sl], torch.zeros(b, 1, dtype=torch.bool), tgt[sl], w[sl]))
+            at += b
+        return out, sca, tgt
+
+    def historical(self, batches):  # train_LCL's validation reduction at 4f79133 (one weight column)
+        losses, comp = [], torch.zeros(2)
+        for _, sca, _, tgt, wgt in batches:
+            losses.append(linear_combination_loss(sca[:, :2], tgt, weight=wgt, **self.KW))
+            for j in range(2):
+                comp[j] += 1.0 * loss_function["mean absolute percentage error"](sca[:, j], tgt[:, j], torch.squeeze(wgt))
+        return torch.mean(torch.tensor(losses)), comp / len(batches)
+
+    def test_one_column_is_historical(self):
+        w = torch.rand(70, 1) + 0.1
+        b, _, _ = self.batches(w)
+        loss, comp, wb, uw = validation_losses(self.Net(), b, "cpu", self.KW, per_event=False, diag=False)
+        old_loss, old_comp = self.historical(b)
+        self.assertEqual(float(loss), float(old_loss))
+        self.assertTrue(torch.equal(comp, old_comp))
+        self.assertIsNone(wb)
+        _, _, wb, uw = validation_losses(self.Net(), b, "cpu", self.KW, per_event=False, diag=True)  # log_valid_full
+        self.assertEqual(float(wb), float(old_loss))
+        self.assertTrue(np.isfinite(float(uw)))
+
+    def test_sampler_columns(self):
+        rng = np.random.default_rng(3)
+        matched = torch.tensor(rng.uniform(0.1, 3, (70, 1)), dtype=torch.float32)
+        matched = matched / matched.mean()
+        r08 = torch.tensor(rng.uniform(0.1, 3, (70, 1)), dtype=torch.float32)
+        b2, sca, tgt = self.batches(torch.cat([matched, r08], 1))
+        loss, comp, wb, uw = validation_losses(self.Net(), b2, "cpu", self.KW, per_event=True, diag=True)
+        whole = linear_combination_loss(sca, tgt, weight=matched, **self.KW)
+        self.assertAlmostEqual(float(loss), float(whole), places=5)  # per event: the short batch counts as 6 rows
+        self.assertAlmostEqual(float(comp.sum()), float(whole), places=5)
+        b1, _, _ = self.batches(r08)
+        self.assertEqual(float(wb), float(self.historical(b1)[0]))  # r08 column on r08's own reducer, exactly
+        ones = linear_combination_loss(sca, tgt, weight=torch.ones(70, 1), **self.KW)
+        self.assertAlmostEqual(float(uw), float(ones), places=5)
+        self.assertNotAlmostEqual(float(self.historical(self.batches(matched)[0])[0]), float(whole), places=3)
 
 
 if __name__ == "__main__":

@@ -139,7 +139,8 @@ def render_md(sc, targets):
             L.append(f"| {k} | {x['fraction']:.1%} | {x['binned_fraction']:.1%} |")
         L.append("")
     tr = sc["training"]
-    L += ["## Training", "", f"best validation loss {tr['best_validation_loss']:.6f} at epoch {tr['best_epoch']} "
+    what = "checkpoint loss at the selected epoch" if "pick" in tr else "best validation loss"
+    L += ["## Training", "", f"{what} {tr['best_validation_loss']:.6f} at epoch {tr['best_epoch']} "
           f"(zero-based) of {tr['epochs_run']} run; log sessions: {tr['log_sessions']}", "",
           *([f"picked after training by rule `{tr['pick']['rule']}` ({tr['pick']['objective']} = "
              f"{tr['pick']['objective_value']!r})", ""] if "pick" in tr else []),
@@ -162,7 +163,8 @@ def plot_losses(losses, best_epoch, best_loss, out, what="Best checkpoint"):
     # Best epoch from checkpoint_metadata.json: the log's 4-decimal losses can tie.
     ax.axvline(best_epoch, color=style.MUTED, lw=1, ls=":")
     style.labels(ax, "Epoch (zero-based)", "Loss")
-    style.tag(ax, f"{what}: epoch {best_epoch}\nvalidation loss {best_loss:.6f}", loc="lower left")
+    loss_name = "validation loss" if what == "Best checkpoint" else "checkpoint loss at this epoch"
+    style.tag(ax, f"{what}: epoch {best_epoch}\n{loss_name} {best_loss:.6f}", loc="lower left")
     ax.legend(loc="upper right")
     style.save(fig, out, "loss_curves", formats=("png",))
 

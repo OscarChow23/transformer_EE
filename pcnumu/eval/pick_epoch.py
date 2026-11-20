@@ -3,8 +3,8 @@
 
     CUDA_VISIBLE_DEVICES= python -I pcnumu/eval/pick_epoch.py RUN_DIR [--out-dir DIR] [--reinfer-raw]
 
-RUN_DIR is one horn's run folder (train.log, model_*/). For configs that log `valid_full` (sampler, log_valid_full),
-plan r08-comparisons-20261119 section 3 and code plan sampler-implementation.md change 6:
+RUN_DIR is one horn's run folder (train.log and exactly one model_*/). For configs that log `valid_full` (sampler,
+log_valid_full), plan r08-comparisons-20261119 section 3 and code plan sampler-implementation.md change 6:
   smoothed    lowest 5-epoch centred moving average of the checkpoint (matched) validation loss
   raw         first lowest checkpoint loss (best_model.zip, the training job's own predictions)
   replay_r08  r08's early-stopping rule on the r08-weighted (weight_block) loss, then its first lowest epoch to the stop
@@ -15,6 +15,7 @@ Picks other than raw are re-inferred on the test set (CPU unless a GPU is visibl
 --reinfer-raw also re-infers the raw epoch and compares it with result.csv (the smoke check of this inference path).
 """
 import argparse
+import glob
 import json
 import os
 import shutil
@@ -27,28 +28,35 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, REPO)
 from pcnumu.core import data, epochs, report  # noqa: E402
 
-OBJECTIVE = {"smoothed": "checkpoint", "raw": "checkpoint", "replay_r08": "weight_block"}
+OBJECTIVE = {"smoothed": "checkpoint_5epoch_mean", "raw": "checkpoint", "replay_r08": "weight_block"}
 
 
-def infer(cfg, model_dir, jobs):
-    """jobs = {checkpoint path: result.csv path}. Test-set predictions as MVtrainer.eval() writes them."""
+def infer(cfg, jobs):
+    """jobs = {checkpoint path: result.csv path}. Test-set predictions as MVtrainer.eval() writes them, built from the
+    loader and model factories so nothing is written near the model folder."""
     import pandas as pd  # pylint: disable=C0415
     import torch  # pylint: disable=C0415
-    from transformer_ee.train.train import MVtrainer  # pylint: disable=C0415
+    from transformer_ee.dataloader.load import get_train_valid_test_dataloader  # pylint: disable=C0415
+    from transformer_ee.model import create_model  # pylint: disable=C0415
+    from transformer_ee.utils import get_gpu  # pylint: disable=C0415
 
-    t = MVtrainer(cfg)  # loaders and model; the model folder already has its input.json and stats, nothing is written
-    if os.path.realpath(t.save_path) != os.path.realpath(model_dir):
-        sys.exit(f"config hashes to {t.save_path}, not {model_dir}")
+    _, _, testloader, _ = get_train_valid_test_dataloader(cfg)
+    device = get_gpu()
+    net = create_model(cfg).to(device)
     for ckpt, out_csv in jobs.items():
-        t.net.load_state_dict(torch.load(ckpt, map_location="cpu", weights_only=True))
-        t.net.eval()
+        net.load_state_dict(torch.load(ckpt, map_location="cpu", weights_only=True))
+        net.eval()
         trueval, pred = [], []
         with torch.inference_mode():
-            for batch in t.testloader:
-                vec, sca, msk, tgt = [x.to(t.gpu_device) for x in batch[:4]]
+            for batch in testloader:
+                vec, sca, msk, tgt = [x.to(device) for x in batch[:4]]
                 trueval.append(tgt.cpu().numpy())
-                pred.append(t.net.forward(vec, sca, msk).cpu().numpy())
-        df = pd.DataFrame(np.c_[np.concatenate(trueval), np.concatenate(pred)],
+                pred.append(net.forward(vec, sca, msk).cpu().numpy())
+        pred = np.concatenate(pred)
+        if not np.isfinite(pred).all():
+            bad = [t for j, t in enumerate(cfg["target"]) if not np.isfinite(pred[:, j]).all()]
+            sys.exit(f"{os.path.basename(ckpt)}: non-finite test predictions for {bad}")
+        df = pd.DataFrame(np.c_[np.concatenate(trueval), pred],
                           columns=[f"true_{x}" for x in cfg["target"]] + [f"pred_{x}" for x in cfg["target"]])
         df[cfg["model_phys_name"]] = -999999
         df.to_csv(out_csv, index=False)
@@ -60,23 +68,30 @@ def main():
     ap.add_argument("--out-dir")
     ap.add_argument("--reinfer-raw", action="store_true")
     a = ap.parse_args()
-    out = a.out_dir or os.path.join(a.run_dir, "picks")
+    run_dir = os.path.abspath(a.run_dir)
+    out = os.path.abspath(a.out_dir or os.path.join(run_dir, "picks"))
     if os.path.exists(out):
         sys.exit(f"refusing to overwrite {out}")
-    model_dir = data.find_model_dir(a.run_dir)
+    models = glob.glob(os.path.join(run_dir, "model_*"))
+    if len(models) != 1:
+        sys.exit(f"{run_dir}: expected exactly one model_* folder, found {len(models)}")
+    model_dir = models[0]
     cfg = json.load(open(os.path.join(model_dir, "input.json")))
     meta = json.load(open(os.path.join(model_dir, "checkpoint_metadata.json")))
     n_ep = cfg["model"]["epochs"]
     ckpt = lambda e: os.path.join(model_dir, f"last_model_epoch_{e:04d}.zip")
 
     # 1. the run finished: every epoch logged and kept, metadata agrees, evaluation completed after the last epoch
-    rows, evaluated = epochs.parse_valid_full(os.path.join(a.run_dir, "train.log"))
+    rows, ep_lines, evaluated = epochs.parse_log(os.path.join(run_dir, "train.log"))
     try:
-        p = epochs.picks(rows, n_ep)
+        p = epochs.picks(rows, ep_lines, n_ep)
     except ValueError as e:
-        sys.exit(f"{a.run_dir}: {e}")
+        sys.exit(f"{run_dir}: {e}")
     missing = [e for e in range(n_ep) if not os.path.exists(ckpt(e))]
-    problems = [f"missing checkpoints for epochs {missing}"] if missing else []
+    result = os.path.join(model_dir, "result.csv")
+    if missing or not os.path.exists(result):
+        sys.exit(f"{run_dir}: missing checkpoints for epochs {missing} or result.csv")
+    problems = []
     if meta["last_model"]["epoch"] != n_ep - 1 or meta["best_model"]["epoch"] != p["raw"]:
         problems.append(f"checkpoint_metadata.json (last {meta['last_model']['epoch']}, best "
                         f"{meta['best_model']['epoch']}) disagrees with the log (last {n_ep - 1}, raw {p['raw']})")
@@ -84,11 +99,10 @@ def main():
         dc = np.load(os.path.join(model_dir, "draw_counts.npz"))["counts"]
         if dc.shape[0] != n_ep:
             problems.append(f"draw_counts.npz has {dc.shape[0]} epochs, expected {n_ep}")
-    result = os.path.join(model_dir, "result.csv")
-    if not evaluated or os.path.getmtime(result) < os.path.getmtime(ckpt(n_ep - 1)):
+    if not evaluated or os.stat(result).st_mtime_ns <= os.stat(ckpt(n_ep - 1)).st_mtime_ns:
         problems.append("result.csv is not from this session's completed evaluation")
     if problems:
-        sys.exit(f"{a.run_dir}: " + "; ".join(problems))
+        sys.exit(f"{run_dir}: " + "; ".join(problems))
 
     # 2. the raw predictions give the reference test set; they must be finite
     _, _, pred, ref_fp = data.load_test_predictions(cfg, model_dir)
@@ -105,7 +119,7 @@ def main():
     todo = {e for e in rules.values() if e != p["raw"]} | ({p["raw"]} if a.reinfer_raw else set())
     to_infer = {ckpt(e): os.path.join(tmp, f"result_epoch_{e:04d}.csv") for e in sorted(todo)}
     if to_infer:
-        infer(cfg, model_dir, to_infer)
+        infer(cfg, to_infer)
     if a.reinfer_raw:
         import polars as pl  # pylint: disable=C0415
         new, old = pl.read_csv(to_infer[ckpt(p["raw"])]), pl.read_csv(result)
@@ -115,34 +129,37 @@ def main():
             print(f"re-inferred raw epoch {p['raw']}: max relative difference in pred_{t} = {diff:.2e}")
             if not diff < 1e-5:
                 sys.exit("re-inference does not reproduce result.csv")
-    summary = {"run_dir": os.path.abspath(a.run_dir), "model_dir": model_dir, "epochs": n_ep,
+    summary = {"run_dir": run_dir, "model_dir": model_dir, "epochs": n_ep,
                "replay_stop_epoch": p["replay_stop_epoch"], "skipped": skipped, "picks": {},
                "test_fingerprint": ref_fp, "code": data.code_version(),
                "code_hashes": data.code_hashes(os.path.abspath(__file__)),
                "inputs": {n: data.sha256_file(os.path.join(model_dir, n)) for n in
                           ("result.csv", "input.json", "checkpoint_metadata.json")},
                "command": " ".join([sys.executable] + sys.argv)}
+    value = {"smoothed": p["smoothed_value"]}
     for rule, e in rules.items():
         pdir, sdir = os.path.join(out, f"picked_{rule}"), os.path.join(out, f"scorecard_{rule}")
         os.makedirs(pdir)
-        src = result if e == p["raw"] else to_infer[ckpt(e)]
-        shutil.copyfile(src, os.path.join(pdir, "result.csv"))
+        shutil.copyfile(result if e == p["raw"] else to_infer[ckpt(e)], os.path.join(pdir, "result.csv"))
         shutil.copyfile(os.path.join(model_dir, "input.json"), os.path.join(pdir, "input.json"))
         name = os.path.basename(ckpt(e))
         os.symlink(ckpt(e), os.path.join(pdir, name))
+        if not os.path.isfile(os.path.join(pdir, name)):
+            sys.exit(f"{rule}: checkpoint link {os.path.join(pdir, name)} does not resolve")
         row = rows[e]
-        value = row[1] if OBJECTIVE[rule] == "checkpoint" else row[2]
+        obj = value.get(rule, row[2] if rule == "replay_r08" else row[1])
         pick_meta = dict(meta, best_model={"epoch": e, "validation_loss": row[1], "filename": name},
-                         pick={"rule": rule, "objective": OBJECTIVE[rule], "objective_value": value,
+                         pick={"rule": rule, "objective": OBJECTIVE[rule], "objective_value": obj,
                                "replay_stop_epoch": p["replay_stop_epoch"] if rule == "replay_r08" else None})
         report.write_json(os.path.join(pdir, "checkpoint_metadata.json"), pick_meta)
-        subprocess.run([sys.executable, "-I", os.path.join(REPO, "pcnumu/eval/scorecard.py"), a.run_dir,
+        subprocess.run([sys.executable, "-I", os.path.join(REPO, "pcnumu/eval/scorecard.py"), run_dir,
                         "--model-dir", pdir, "--out-dir", sdir], check=True)
         fp = json.load(open(os.path.join(sdir, "scorecard.json")))["test_set"]["fingerprint_sha256"]
         if fp != ref_fp:
             sys.exit(f"{rule}: test-set fingerprint {fp[:12]} differs from the run's {ref_fp[:12]}")
-        summary["picks"][rule] = {"epoch": e, "checkpoint_loss": row[1], "weight_block_loss": row[2],
-                                  "unweighted_loss": row[3], "scorecard": sdir}
+        summary["picks"][rule] = {"epoch": e, "objective": OBJECTIVE[rule], "objective_value": obj,
+                                  "checkpoint_loss": row[1], "weight_block_loss": row[2], "unweighted_loss": row[3],
+                                  "scorecard": sdir}
     report.write_json(os.path.join(out, "picks.json"), summary, sidecar=True)
     print(json.dumps({r: v["epoch"] for r, v in summary["picks"].items()}), "skipped:", skipped)
 

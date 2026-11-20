@@ -11,3 +11,6 @@ horns: [fhc]
 overrides:
   sampler: {target: edges, edges: {"1": 5, "2": 6, "3": 8}, method: B2n}
   model.epochs: 25
+resources:
+  mem: 80G
+  time: "12:00:00"  # resources are not inherited from the baseline spec (loop.py); same as r11_sampler-A

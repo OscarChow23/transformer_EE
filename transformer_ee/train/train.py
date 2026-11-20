@@ -45,6 +45,39 @@ def event_mean(batch_losses, sizes):
     return torch.dot(losses, torch.tensor(sizes, dtype=torch.float64)) / sum(sizes)
 
 
+def validation_losses(net, loader, device, loss_kwargs, per_event, diag):
+    """One validation pass: (epoch loss, component losses, weight_block loss, unweighted loss); the last two are None
+    unless diag. Without per_event: the historical mean of batch means, unchanged. per_event (sampler): column 0 is the
+    matched weight (mean 1 over all rows), reduced per event so a short last batch doesn't count extra. weight_block is
+    the `weight` block's loss (column 1, or the only column) on the historical reducer, so r08's rule can be replayed."""
+    names, coeffs = loss_kwargs["base_loss_names"], loss_kwargs["coefficients"]
+    losses, block, unweighted, sizes = [], [], [], []
+    comp = torch.zeros(len(names), device=device)
+    with torch.no_grad():
+        for batch in loader:
+            vec, sca, msk, tgt, wgt = [x.to(device) for x in batch]
+            out = net.forward(vec, sca, msk)
+            w0 = wgt[:, 0:1]
+            losses.append(linear_combination_loss(out, tgt, weight=w0, **loss_kwargs).detach())
+            for j, (name, coef) in enumerate(zip(names, coeffs)):
+                c = coef * loss_function[name](out[:, j], tgt[:, j], torch.squeeze(w0)).detach()
+                comp[j] += tgt.shape[0] * c if per_event else c
+            if per_event or diag:
+                sizes.append(tgt.shape[0])
+            if diag:
+                if wgt.shape[1] > 1:
+                    block.append(linear_combination_loss(out, tgt, weight=wgt[:, 1:2], **loss_kwargs).detach())
+                unweighted.append(  # weight=None would crash in linear_combination_loss
+                    linear_combination_loss(out, tgt, weight=torch.ones_like(w0), **loss_kwargs).detach())
+    if per_event:
+        loss, comp = event_mean(losses, sizes), comp / sum(sizes)
+    else:
+        loss, comp = torch.mean(torch.tensor(losses)), comp / len(loader)
+    if not diag:
+        return loss, comp, None, None
+    return loss, comp, torch.mean(torch.tensor(block)) if block else loss, event_mean(unweighted, sizes)
+
+
 def save_draw_counts(save_path, counts, train_df):
     """draw_counts.npz: per-epoch draws of every training row (uint16, epochs x rows) and the rows' sample and
     trueE. Written to a temporary file and renamed, so a timeout never leaves a half-written file."""
@@ -304,43 +337,12 @@ class MVtrainer:
 
             # ------------------- validation -------------------
             self.net.eval()
-            epoch_val_loss = []
-            comp_val_sum = torch.zeros(n_vars, device=self.gpu_device)
-            # Sampler: column 0 = matched weights (mean 1 over all rows), reduced per event so a short last batch
-            # doesn't count extra. Last column = the `weight` block, kept on the historical mean of batch means.
             per_event = bool(self.input_d.get("sampler"))
             diag = per_event or self.input_d.get("log_valid_full", False)
-            sizes, block_loss, unweighted = [], [], []
-
-            with torch.no_grad():
-                for batch_idx, batch in enumerate(self.validloader):
-                    vec, sca, msk, tgt, wgt = [x.to(self.gpu_device) for x in batch]
-                    out = self.net.forward(vec, sca, msk)
-                    w0 = wgt[:, 0:1]
-                    bw = tgt.shape[0] if per_event else 1
-
-                    lcl_loss = linear_combination_loss(out, tgt, weight=w0, **loss_kwargs)
-
-                    for j, (name, coef) in enumerate(zip(base_loss_names, coeffs)):
-                        comp_val_sum[j] += bw * (
-                            coef
-                            * loss_function[name](out[:, j], tgt[:, j], torch.squeeze(w0))
-                            .detach()
-                        )
-
-                    epoch_val_loss.append(lcl_loss.detach())
-                    sizes.append(tgt.shape[0])
-                    if diag:
-                        block_loss.append(linear_combination_loss(out, tgt, weight=wgt[:, -1:], **loss_kwargs).detach())
-                        unweighted.append(  # weight=None would crash in linear_combination_loss
-                            linear_combination_loss(out, tgt, weight=torch.ones_like(w0), **loss_kwargs).detach())
-
-            if per_event:
-                self.valid_loss_list_per_epoch.append(event_mean(epoch_val_loss, sizes))
-                self.valid_comp_loss_per_epoch.append(comp_val_sum / sum(sizes))
-            else:
-                self.valid_loss_list_per_epoch.append(torch.mean(torch.tensor(epoch_val_loss)))
-                self.valid_comp_loss_per_epoch.append(comp_val_sum / len(self.validloader))
+            val_loss, val_comp, block_loss, unweighted = validation_losses(
+                self.net, self.validloader, self.gpu_device, loss_kwargs, per_event, diag)
+            self.valid_loss_list_per_epoch.append(val_loss)
+            self.valid_comp_loss_per_epoch.append(val_comp)
 
             counts = getattr(self.trainloader.sampler, "counts", None)
             if counts:
@@ -369,9 +371,8 @@ class MVtrainer:
             should_stop = self._checkpoint_and_plot(epoch, scheme="LCL", n_vars=n_vars)
             if diag:  # full precision, for picking epochs after training (pcnumu/eval/pick_epoch.py)
                 print(f"Epoch: {epoch}, valid_full: "
-                      f"checkpoint={float(self.valid_loss_list_per_epoch[-1])!r} "
-                      f"weight_block={float(torch.mean(torch.tensor(block_loss)))!r} "
-                      f"unweighted={float(event_mean(unweighted, sizes))!r}")
+                      f"checkpoint={float(val_loss)!r} weight_block={float(block_loss)!r} "
+                      f"unweighted={float(unweighted)!r}")
             if should_stop:
                 break
 

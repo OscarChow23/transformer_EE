@@ -9,3 +9,6 @@ hypothesis: >-
 horns: [fhc]
 overrides:
   sampler: {target: flat8, method: A}
+resources:
+  mem: 80G
+  time: "12:00:00"  # resources are not inherited from the baseline spec (loop.py); same as r11_sampler-A

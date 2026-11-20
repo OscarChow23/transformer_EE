@@ -453,8 +453,9 @@ def scan_data(cfg, rep, tmpdir, max_rows, overlap_files):
             if sc and sc in header and "sample" in header:  # the rows the loader fits its weighter on
                 tr = df.filter(pl.col(sc) == "train")
                 train_fit.append((tr[tgt[0]].cast(pl.Float64, strict=False).to_numpy(), tr["sample"].to_numpy()))
-                va = df.filter(pl.col(sc) == "valid")  # for the sampler's matched validation weights
-                valid_fit.append((va[tgt[0]].cast(pl.Float64, strict=False).to_numpy(), va["sample"].to_numpy()))
+                if cfg.get("sampler"):  # the rows the matched validation weights are computed on
+                    va = df.filter(pl.col(sc) == "valid")
+                    valid_fit.append((va[tgt[0]].cast(pl.Float64, strict=False).to_numpy(), va["sample"].to_numpy()))
             base_len = None
             for c in vec:
                 s = df[c].fill_null("").replace("", "0").str.split(",")
@@ -658,29 +659,30 @@ def check_sampler(cfg, train_fit, valid_fit, rep, full_scan):
     y, s = (np.concatenate(a) for a in zip(*train_fit))
     yv, sv = (np.concatenate(a) for a in zip(*valid_fit))
     try:
-        n = smp.cell_counts(y, s)
+        n, nv = smp.cell_counts(y, s), smp.cell_counts(yv, sv)
         r = smp.fit_rates(y, s, sc)  # raises unless every rate invariant holds
+        wv = smp.matched_weights(r, yv, sv)  # raises, as the loader would, if no validation row has a positive rate
     except ValueError as e:
         rep.add("FAIL", S, str(e))
         return
-    rv = smp.rates_of(r, yv, sv)
-    ess = rv.sum() ** 2 / (rv ** 2).sum() / rv.size
+    ess = wv.astype(np.float64).sum() ** 2 / (wv.astype(np.float64) ** 2).sum() / wv.size
     draws = r * n
     i, c = np.unravel_index(np.argmax(np.where(n > 0, r, 0)), r.shape)
     shares = "/".join(f"{x:.1%}" for x in draws.sum(1) / draws.sum())
     rep.add("INFO", S, f"{int(n.sum())} train rows, {draws.sum():.0f} expected draws per epoch; most expected draws of "
                        f"one event per epoch {r[i, c]:.1f} (S{i + 1}, {smp.CELL_LO[c]:g}-{smp.CELL_HI[c]:g} GeV); "
-                       f"S1/S2/S3 draw shares {shares}; matched validation effective size {ess:.1%} of {rv.size} rows.")
+                       f"S1/S2/S3 draw shares {shares}; matched validation effective size {ess:.1%} of {wv.size} rows.")
     rep.facts["sampler"] = {"config": sc, "train_rows": int(n.sum()), "max_rate": float(r[i, c]),
                             "draw_shares": (draws.sum(1) / draws.sum()).tolist(), "valid_ess_frac": float(ess)}
     frozen = FROZEN_COUNTS.get(cfg["data_path"])
     if full_scan and frozen:  # same file, same loader row drop: the cell counts must be identical
-        fine = np.load(frozen)["n_train"]  # (3, 41): 0.25 GeV bins from 0, the last one >= 10 GeV
-        want = np.zeros_like(n)
-        np.add.at(want.T, smp._cells(0.25 * np.arange(fine.shape[1])), fine.T)  # pylint: disable=W0212
-        same = np.array_equal(n, want)
-        rep.add("INFO" if same else "FAIL", S, f"train cell counts {'equal' if same else 'DIFFER from'} the frozen "
-                                               f"study counts `{frozen}`.")
+        for split, got in (("train", n), ("valid", nv)):  # train fixes the rates, valid the matched exposure
+            fine = np.load(frozen)[f"n_{split}"]  # (3, 41): 0.25 GeV bins from 0, the last one >= 10 GeV
+            want = np.zeros_like(got)
+            np.add.at(want.T, smp._cells(0.25 * np.arange(fine.shape[1])), fine.T)  # pylint: disable=W0212
+            same = np.array_equal(got, want)
+            rep.add("INFO" if same else "FAIL", S, f"{split} cell counts {'equal' if same else 'DIFFER from'} the "
+                                                   f"frozen study counts `{frozen}`.")
 
 
 def check_per_sample_weights(cfg, y, s, rep):

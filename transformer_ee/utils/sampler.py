@@ -38,8 +38,8 @@ def _check_cfg(cfg):
         raise ValueError(f"sampler needs target edges|flat8 and method A|B2n, got {cfg}")
     if ("edges" in cfg) != (cfg["target"] == "edges"):
         raise ValueError("sampler: give 'edges' exactly when target is 'edges'")
-    if "cap" in cfg and (cfg["method"] != "A" or not cfg["cap"] > 0):
-        raise ValueError("sampler: 'cap' must be positive and only with method A")
+    if "cap" in cfg and (cfg["method"] != "A" or not 1 <= cfg["cap"] < math.inf):
+        raise ValueError("sampler: 'cap' must be finite, at least 1 (else N draws are out of reach), and only with A")
     if cfg["target"] == "edges":
         edges = {int(k): float(v) for k, v in cfg["edges"].items()}  # JSON keys are strings
         if set(edges) != set(SAMPLES):
@@ -123,7 +123,9 @@ def check_rates(n, r, cfg, tol=1e-6):
             f = flats[i]
             if not close(lvl[i, f], level):
                 bad.append(f"edges: S{k} is not flat at the common level inside its range")
-            if not close(rt[i, f[-1] + 1:NC - 1], rt[i, f[-1]]):
+            held = np.arange(f[-1] + 1, NC - 1)
+            held = held[n[i, held] > 0]  # an empty cell above the edge correctly has rate 0
+            if not close(rt[i, held], rt[i, f[-1]]):
                 bad.append(f"edges: S{k} rate is not held from its edge to 8 GeV")
             for c, near in ((0, f[0]), (NC - 1, f[-1])):
                 if n[i, c] > 0 and not close(rt[i, c], min(rt[i, near], level * WIDTH[c] / n[i, c])):
