@@ -178,7 +178,8 @@ def main():
     ap.add_argument("--md")
     ap.add_argument("--regional", default=REGIONAL, help="compare.py regional version directory")
     a = ap.parse_args()
-    tdirs = sorted(d for d in glob.glob(os.path.join(a.runs_root, "r*")) if os.path.exists(spec_file(d)))
+    found = glob.glob(os.path.join(a.runs_root, "r*")) + glob.glob(os.path.join(a.runs_root, "r*", "r*"))  # flat + rNN/
+    tdirs = sorted((d for d in found if os.path.exists(spec_file(d))), key=os.path.basename)
     md = ["---", "title: TransformerEE — model comparison", "type: note", "created: 2026-11-04",
           "tags: [nova, numu, pc-numu, machine-learning, energy-estimation, transformeree]", "---", "",
           "# TransformerEE model comparison", "",
@@ -232,7 +233,7 @@ def main():
         for horn, r in e.items():
             md.append(f"- **{horn.upper()}:** {r['change']}; best epoch {r['best_epoch']} of {r['epochs_run']}. "
                       f"Config `{r['model_dir']}/input.json`; scorecard `{r['run_dir']}/scorecard/`.")
-        gr = os.path.join(a.runs_root, trial, "go-record.md")
+        gr = os.path.join(os.path.dirname(any_r["run_dir"]), "go-record.md")
         if os.path.exists(gr):
             md.append(f"- **GO record:** `{gr}`")
         md.append("")

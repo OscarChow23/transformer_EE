@@ -15,7 +15,7 @@ A trial spec is pcnumu/trials/TRIAL/trial.yaml. A derived trial names a baseline
 only `overrides` (dotted keys that must already exist in the baseline config), optional
 `horn_overrides: {fhc: {...}}`, `add` (intentionally new keys) and `resources`. A root trial
 (`imported`) pins finished runs' saved input.json files by sha256. The loop sets each run's
-`save_path` (RUNS_ROOT/TRIAL/HORN) and `model_phys_name`; specs may not.
+`save_path` (<trial folder>/HORN, see trial_root) and `model_phys_name`; specs may not.
 """
 import argparse
 import copy
@@ -47,6 +47,13 @@ TEMPLATE = os.path.join(REPO, "pcnumu", "loop", "train.sbatch.template")
 RUNS_ROOT = os.environ.get("PCNUMU_RUNS_ROOT", "/data/nova/chow/pcnumu-runs")
 GIT = "/data/chow/tools/git-env/bin/git"
 sys.path.insert(0, os.path.join(REPO, "pcnumu", "pretrain-checklist", "scripts"))
+sys.path.insert(0, REPO)
+from pcnumu.core.runs import trial_dir  # noqa: E402
+
+
+def trial_root(trial):
+    return trial_dir(RUNS_ROOT, trial)  # RUNS_ROOT read at call time: the tests point it at a temp folder
+
 
 TRIAL_RE = re.compile(r"^r\d{2}[a-z]?(_[A-Za-z0-9._-]+)?$")
 IDENTITY_KEYS = ("save_path", "model_phys_name")
@@ -134,7 +141,7 @@ def load_spec(trial):
 
 
 def run_identity(trial, horn):
-    return {"save_path": os.path.join(RUNS_ROOT, trial, horn),
+    return {"save_path": os.path.join(trial_root(trial), horn),
             "model_phys_name": f"NOvA_PC_Numu_mprod6_1_fd_{horn}_{trial}"}
 
 
@@ -249,7 +256,7 @@ def plan(trial):
 
 def prepare(trial):
     files, summary = plan(trial)
-    tdir = os.path.join(RUNS_ROOT, trial)
+    tdir = trial_root(trial)
     existing = {rel: open(os.path.join(tdir, rel), "rb").read() for rel in files if os.path.exists(os.path.join(tdir, rel))}
     if existing and existing == files and len(existing) == len(files):
         return summary, "unchanged"
@@ -272,7 +279,7 @@ GO_LINE = re.compile(r"^GO given by Oscar\b", re.M)
 
 def go_header(trial, code_dir=REPO):
     """The exact lines a GO record must start with, from the prepared folder and HEAD."""
-    tdir = os.path.join(RUNS_ROOT, trial)
+    tdir = trial_root(trial)
     spec = load_spec(trial)
     lines = [f"# GO record: {trial}", "",
              f"trial_spec: {os.path.join(tdir, 'trial.yaml')}  sha256 {sha256_file(os.path.join(tdir, 'trial.yaml'))}",
@@ -285,7 +292,7 @@ def go_header(trial, code_dir=REPO):
 
 
 def parse_go(trial):
-    path = os.path.join(RUNS_ROOT, trial, "go-record.md")
+    path = os.path.join(trial_root(trial), "go-record.md")
     if not os.path.exists(path):
         raise LoopError(f"no GO record at {path} (run the pretrain-checklist skill)")
     text = open(path).read()
@@ -326,7 +333,7 @@ def check_go(trial, code_dir=REPO):
             problems.append(f"spec no longer resolves: {e}")
         else:
             for rel, data in files.items():
-                p = os.path.join(RUNS_ROOT, trial, rel)
+                p = os.path.join(trial_root(trial), rel)
                 if rel != "resolved.json" and (not os.path.exists(p) or open(p, "rb").read() != data):
                     problems.append(f"{p} is not what the spec resolves to now")
     try:
@@ -349,14 +356,14 @@ def submit(trial):
     problems = check_go(trial)
     spec = load_spec(trial)
     for horn in spec["horns"]:
-        rd = os.path.join(RUNS_ROOT, trial, horn)
+        rd = os.path.join(trial_root(trial), horn)
         if glob.glob(os.path.join(rd, "slurm-*.out")) or os.path.exists(os.path.join(rd, "provenance.json")):
             problems.append(f"{rd} was already submitted")
     if problems:
         raise LoopError("submission refused:\n  - " + "\n  - ".join(problems))
-    log = os.path.join(RUNS_ROOT, trial, "submissions.log")
+    log = os.path.join(trial_root(trial), "submissions.log")
     for horn in spec["horns"]:
-        sb = os.path.join(RUNS_ROOT, trial, horn, "train.sbatch")
+        sb = os.path.join(trial_root(trial), horn, "train.sbatch")
         out = subprocess.run(["sbatch", sb], capture_output=True, text=True, check=True).stdout.strip()
         with open(log, "a") as f:
             f.write(f"{datetime.datetime.now().isoformat(timespec='seconds')} {trial}-{horn} {out} ({sb})\n")
@@ -365,7 +372,7 @@ def submit(trial):
 
 def job_start(trial, horn, code_dir=REPO):
     """Inside the job, before training: write provenance.json; raise if anything is off."""
-    rd = os.path.join(RUNS_ROOT, trial, horn)
+    rd = os.path.join(trial_root(trial), horn)
     prov_path = os.path.join(rd, "provenance.json")
     if os.path.exists(prov_path) or glob.glob(os.path.join(rd, "model_*")):
         raise LoopError(f"{rd} already holds a started run; refusing to train into it again")
@@ -378,8 +385,8 @@ def job_start(trial, horn, code_dir=REPO):
     prov = {"trial": trial, "horn": horn, "run": f"{trial}-{horn}", "code_dir": code_dir,
             "commit": st["commit"], "branch": st["branch"], "dirty": st["dirty"], "dirty_files": st["dirty_files"],
             "effective_config_sha256": sha256_file(cfg) if os.path.exists(cfg) else None,
-            "go_record_sha256": sha256_file(os.path.join(RUNS_ROOT, trial, "go-record.md"))
-            if os.path.exists(os.path.join(RUNS_ROOT, trial, "go-record.md")) else None,
+            "go_record_sha256": sha256_file(os.path.join(trial_root(trial), "go-record.md"))
+            if os.path.exists(os.path.join(trial_root(trial), "go-record.md")) else None,
             "slurm_job_id": os.environ.get("SLURM_JOB_ID"), "host": socket.gethostname(),
             "start_time": datetime.datetime.now().isoformat(timespec="seconds"),
             "refused": problems or None}
@@ -420,7 +427,7 @@ def main():
             print_resolve(a.trial)
         elif a.command == "prepare":
             summary, state = prepare(a.trial)
-            print(f"{os.path.join(RUNS_ROOT, a.trial)}: {state}")
+            print(f"{trial_root(a.trial)}: {state}")
             for horn, r in summary["runs"].items():
                 print(f"  {r['run']}: {len(r['settings_vs_baseline'])} setting(s) changed "
                       f"{sorted(r['settings_vs_baseline'])}; model dir {r['predicted_model_dir']}")

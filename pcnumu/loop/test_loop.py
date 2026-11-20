@@ -51,7 +51,7 @@ class Sandbox:
 
     def sign(self, trial, go=True):
         text = loop.go_header(trial, code_dir=self.repo) + ("\nGO given by Oscar at test time\n" if go else "")
-        with open(os.path.join(loop.RUNS_ROOT, trial, "go-record.md"), "w") as f:
+        with open(os.path.join(loop.trial_root(trial), "go-record.md"), "w") as f:
             f.write(text)
 
 
@@ -79,7 +79,7 @@ def test_r06_differs_from_r05_only_in_alpha():
         settings, ident = loop.compare(base[horn], r06[horn])
         assert settings == {"weight.kwargs.alpha": [0.05, 0.01]}, settings
         assert set(ident) == {"save_path", "model_phys_name"}
-        assert r06[horn]["save_path"] == os.path.join(loop.RUNS_ROOT, R06, horn)
+        assert r06[horn]["save_path"] == os.path.join(loop.trial_root(R06), horn)
         model_dir = loop.launcher_check(r06[horn])  # train_wide.py would leave it unchanged
         assert os.path.dirname(model_dir) == r06[horn]["save_path"]
 
@@ -109,7 +109,7 @@ def test_go_record_and_job_start():
         summary, state = loop.prepare(R06)
         assert state == "written" and set(summary["runs"]) == {"fhc", "rhc"}
         assert loop.prepare(R06)[1] == "unchanged"
-        sbatch = open(os.path.join(loop.RUNS_ROOT, R06, "fhc", "train.sbatch")).read()
+        sbatch = open(os.path.join(loop.trial_root(R06), "fhc", "train.sbatch")).read()
         assert "loop.py job-start" in sbatch and "effective_config.json" in sbatch and "{" + "mem}" not in sbatch
         assert sbatch.index("job-start") < sbatch.index("--flattening-only") < sbatch.index("train_wide.py")
 
@@ -119,7 +119,7 @@ def test_go_record_and_job_start():
         sb.sign(R06)  # one record covers both horns
         assert loop.check_go(R06, sb.repo) == [], loop.check_go(R06, sb.repo)
 
-        cfg = os.path.join(loop.RUNS_ROOT, R06, "rhc", "effective_config.json")
+        cfg = os.path.join(loop.trial_root(R06), "rhc", "effective_config.json")
         original = open(cfg).read()
         open(cfg, "w").write(original.replace("0.01", "0.02"))
         assert any("changed" in p for p in loop.check_go(R06, sb.repo))
@@ -129,7 +129,7 @@ def test_go_record_and_job_start():
         open(code, "w").write("x = 2\n")  # dirty tracked file
         assert any("uncommitted" in p for p in loop.check_go(R06, sb.repo))
         raises(loop.job_start, R06, "fhc", sb.repo, contains="uncommitted")
-        prov_path = os.path.join(loop.RUNS_ROOT, R06, "fhc", "provenance.json")
+        prov_path = os.path.join(loop.trial_root(R06), "fhc", "provenance.json")
         prov = json.load(open(prov_path))
         assert prov["dirty"] is True and prov["refused"]
         os.remove(prov_path)
@@ -167,6 +167,14 @@ def test_hook_denies_claude_submissions():
         assert _hook(f"python pcnumu/loop/loop.py prepare {R06}") == "allow"
         assert _hook("ls -la") == "allow"
 
+
+def test_new_trials_are_grouped():  # option A, 20 Nov 2026
+    from pcnumu.core.runs import trial_dir
+    with tempfile.TemporaryDirectory() as root:
+        os.makedirs(os.path.join(root, "r08_per-sample-flat"))  # an existing flat trial stays put
+        assert trial_dir(root, "r08_per-sample-flat") == os.path.join(root, "r08_per-sample-flat")
+        assert trial_dir(root, "r08_per-sample-flat-seed2") == os.path.join(root, "r08", "r08_per-sample-flat-seed2")
+        assert trial_dir(root, "r10_cos-blue-smoke") == os.path.join(root, "smoke", "r10_cos-blue-smoke")
 
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
