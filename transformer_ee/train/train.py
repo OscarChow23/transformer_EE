@@ -23,6 +23,7 @@ from .loss import (
 )
 from .loss_track import plot_loss
 from .optimizer import create_optimizer
+from .scheduler import create_scheduler
 
 # -----------------------------------------------------------------------------
 # Alpha / Beta schedules (unchanged)
@@ -67,6 +68,7 @@ class MVtrainer:
         ) = get_train_valid_test_dataloader(input_d)
         self.net = create_model(self.input_d).to(self.gpu_device)
         self.optimizer = create_optimizer(self.input_d, self.net)
+        self.scheduler = create_scheduler(self.input_d, self.optimizer, len(self.trainloader))
         # Tracks the best (minimum) validation loss observed so far.
         # For minimization objectives, +inf is the correct scale-independent sentinel.
         self.best_val_loss_sentinel = float("inf")
@@ -233,6 +235,8 @@ class MVtrainer:
                 lcl_loss = linear_combination_loss(out, tgt, weight=wgt, **loss_kwargs)
                 if epoch == 0 and batch_idx == 0:
                     print(f"[DEBUG] lcl_loss on first batch: {lcl_loss}")
+                if not torch.isfinite(lcl_loss):
+                    raise FloatingPointError(f"non-finite training loss at epoch {epoch}, batch {batch_idx}")
 
                 # component‑wise contributions (un‑weighted by alpha/beta)
                 for j, (name, coef) in enumerate(zip(base_loss_names, coeffs)):
@@ -261,6 +265,8 @@ class MVtrainer:
                     print("=== END gradient check ===\n")
         
                 self.optimizer.step()
+                if self.scheduler is not None:
+                    self.scheduler.step()
 
                 epoch_total_loss.append(lcl_loss.detach())
                 # ---- W&B per-step logging (main process only) ----
@@ -366,6 +372,8 @@ class MVtrainer:
                 lcl_loss = linear_combination_loss(out, tgt, weight=wgt, **loss_kwargs)
                 pm_loss = abs_invariant_mass_squared_prediction_loss(out, weight=wgt)
                 total_loss = a_val * lcl_loss + b_val * pm_loss
+                if not torch.isfinite(total_loss):
+                    raise FloatingPointError(f"non-finite training loss at epoch {epoch}, batch {batch_idx}")
 
                 # per component contribution of LCL (for diagnostics)
                 for j, (name, coef) in enumerate(zip(base_loss_names, coeffs)):
@@ -379,6 +387,8 @@ class MVtrainer:
                 self.optimizer.zero_grad()
                 total_loss.backward()
                 self.optimizer.step()
+                if self.scheduler is not None:
+                    self.scheduler.step()
 
                 epoch_total_loss.append(total_loss.detach())
                 pm_sum += pm_loss.detach()
@@ -519,6 +529,8 @@ class MVtrainer:
             f"Epoch: {epoch}, train_loss: {self.train_loss_list_per_epoch[-1]:0.4f}, "
             f"valid_loss: {self.valid_loss_list_per_epoch[-1]:0.4f}"
         )
+        if self.scheduler is not None:  # own line: core/data.parse_losses needs the line above unchanged
+            print(f"Epoch: {epoch}, lr for next update: {self.optimizer.param_groups[0]['lr']:.3e}")
 
         current_val_loss = float(self.valid_loss_list_per_epoch[-1].detach().cpu().item())
 
