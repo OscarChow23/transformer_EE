@@ -1,0 +1,18 @@
+# 20 Nov 2026: r10_cos-flipgreen with early stopping off: all 50 epochs, every checkpoint kept, best epoch picked afterwards
+# (pcnumu/eval/pick_epoch.py). Why: r10_cos-blue and -red early-stopped at epochs 13 and 11, on the LR rise after the
+# epoch-10 low (plan r08-comparisons-20261119 section 2: the fixed-budget fallback). Compare with r11_r08-50ep.
+trial: r10_cos-flipgreen-50ep
+status: planned
+baseline: r10_cos-flipgreen
+hypothesis: >-
+  The flipgreen cosine schedule run for the full 50 epochs (it ends at a low point), best epoch picked after training by the
+  same rules as the r11 trials (smoothed, raw, replayed r08 early stop), against r11_r08-50ep (constant LR, same rules).
+horns: [fhc]
+overrides:
+  early_stopping.enabled: false
+add:
+  checkpointing: {keep_last_n_epoch_checkpoints: 50}
+  log_valid_full: true
+resources:
+  mem: 80G
+  time: "12:00:00"  # blue ran 7.2 min/epoch; 50 epochs about 6 h

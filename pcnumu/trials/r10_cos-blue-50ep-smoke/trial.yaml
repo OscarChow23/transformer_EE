@@ -1,0 +1,17 @@
+# Smoke test of r10_cos-blue-50ep on the 2% smoke file, 2 epochs, test partition. Checks the code path only; not a physics result.
+trial: r10_cos-blue-50ep-smoke
+status: planned
+baseline: r10_cos-blue-50ep
+hypothesis: >-
+  The job runs end to end on the smoke file: finite losses, a valid_full line every epoch, every epoch checkpoint kept,
+  predictions written; pick_epoch.py reports "insufficient epochs" and scores the raw pick.
+horns: [fhc]
+overrides:
+  model.epochs: 2
+horn_overrides:
+  fhc:
+    data_path: /data/nova/chow/transformerEE/datasets/mprod6_1/training_v3/derived/dataset_transformer_ee_fd_fhc_nonswap_training_v3_split_v3features_smoke.csv
+resources:
+  partition: test   # 2 h limit
+  time: "01:00:00"
+  mem: 32G
