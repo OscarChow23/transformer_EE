@@ -82,6 +82,7 @@ def get_train_valid_test_dataloader(config: dict):  # pylint: disable=R0914
     """
 
     dataframe_type = config.get("dataframe_type", "pandas")
+    train_sampler = None  # set for "sampler" configs; otherwise the loader shuffles as before
     if config.get("subsample") and not config.get("split_column"):  # never ignore a requested subsample silently
         raise ValueError("subsample requires split_column (polars)")
     if dataframe_type == "pandas":
@@ -91,8 +92,8 @@ def get_train_valid_test_dataloader(config: dict):  # pylint: disable=R0914
             Normalized_pandas_Dataset_with_cache,
         )
 
-        if config.get("split_column"):
-            raise ValueError("split_column is only supported with dataframe_type 'polars'")
+        if config.get("split_column") or config.get("sampler"):
+            raise ValueError("split_column and sampler are only supported with dataframe_type 'polars'")
         df = pd.read_csv(config["data_path"])
         train_idx, valid_idx, test_idx = get_sample_indices(len(df), config)
         train_set = Normalized_pandas_Dataset_with_cache(
@@ -164,6 +165,21 @@ def get_train_valid_test_dataloader(config: dict):  # pylint: disable=R0914
             test_df,
             weighter=train_set.weighter,
         )
+        if config.get("sampler"):
+            # Before any item is read (the cache stores the weight). Valid and test keep the train-fitted weighter.
+            import polars as pl  # pylint: disable=C0415
+
+            from transformer_ee.utils import sampler as smp  # pylint: disable=C0415
+            from transformer_ee.utils.weights import NullWeights  # pylint: disable=C0415
+
+            if config["target"][0] != "trueE":
+                raise ValueError("sampler rates are defined on trueE, which must be target[0]")
+            ys = lambda ds: (ds.df["trueE"].cast(pl.Float64).to_numpy(), ds.df["sample"].to_numpy())
+            table = smp.fit_rates(*ys(train_set), config["sampler"])
+            valid_set.matched_weights = smp.matched_weights(table, *ys(valid_set))
+            train_set.weighter = NullWeights()  # the sampler is the flattening
+            train_sampler = smp.BalancedSampler(smp.rates_of(table, *ys(train_set)), config["sampler"]["method"],
+                                                config["seed"])
 
     else:
         raise ValueError(
@@ -186,7 +202,8 @@ def get_train_valid_test_dataloader(config: dict):  # pylint: disable=R0914
     trainloader = torch.utils.data.DataLoader(
         train_set,
         batch_size=batch_size_train,
-        shuffle=True,
+        shuffle=train_sampler is None,
+        sampler=train_sampler,
         num_workers=config.get("num_workers", 10),
         collate_fn=train_collate_fn,
     )

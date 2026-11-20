@@ -38,6 +38,21 @@ def beta(epoch: float, b_start: float = 0.01, b_end: float = 1.0, k: float = 1.0
     """Increasing S‑curve from b_start→b_end over ~10 epochs by default."""
     return b_start + (b_end - b_start) / (1 + math.exp(-k * (epoch - x0)))
 
+
+def event_mean(batch_losses, sizes):
+    """Epoch loss as a mean over events (float64) from per-batch mean losses and batch sizes."""
+    losses = torch.tensor([float(x) for x in batch_losses], dtype=torch.float64)
+    return torch.dot(losses, torch.tensor(sizes, dtype=torch.float64)) / sum(sizes)
+
+
+def save_draw_counts(save_path, counts, train_df):
+    """draw_counts.npz: per-epoch draws of every training row (uint16, epochs x rows) and the rows' sample and
+    trueE. Written to a temporary file and renamed, so a timeout never leaves a half-written file."""
+    tmp = os.path.join(save_path, "draw_counts.tmp.npz")
+    np.savez(tmp, counts=np.stack(counts), sample=train_df["sample"].to_numpy(),
+             trueE=train_df["trueE"].to_numpy().astype(np.float64))
+    os.replace(tmp, os.path.join(save_path, "draw_counts.npz"))
+
 # -----------------------------------------------------------------------------
 # Trainer class
 # -----------------------------------------------------------------------------
@@ -291,25 +306,45 @@ class MVtrainer:
             self.net.eval()
             epoch_val_loss = []
             comp_val_sum = torch.zeros(n_vars, device=self.gpu_device)
+            # Sampler: column 0 = matched weights (mean 1 over all rows), reduced per event so a short last batch
+            # doesn't count extra. Last column = the `weight` block, kept on the historical mean of batch means.
+            per_event = bool(self.input_d.get("sampler"))
+            diag = per_event or self.input_d.get("log_valid_full", False)
+            sizes, block_loss, unweighted = [], [], []
 
             with torch.no_grad():
                 for batch_idx, batch in enumerate(self.validloader):
                     vec, sca, msk, tgt, wgt = [x.to(self.gpu_device) for x in batch]
                     out = self.net.forward(vec, sca, msk)
+                    w0 = wgt[:, 0:1]
+                    bw = tgt.shape[0] if per_event else 1
 
-                    lcl_loss = linear_combination_loss(out, tgt, weight=wgt, **loss_kwargs)
+                    lcl_loss = linear_combination_loss(out, tgt, weight=w0, **loss_kwargs)
 
                     for j, (name, coef) in enumerate(zip(base_loss_names, coeffs)):
-                        comp_val_sum[j] += (
+                        comp_val_sum[j] += bw * (
                             coef
-                            * loss_function[name](out[:, j], tgt[:, j], torch.squeeze(wgt))
+                            * loss_function[name](out[:, j], tgt[:, j], torch.squeeze(w0))
                             .detach()
                         )
 
                     epoch_val_loss.append(lcl_loss.detach())
+                    sizes.append(tgt.shape[0])
+                    if diag:
+                        block_loss.append(linear_combination_loss(out, tgt, weight=wgt[:, -1:], **loss_kwargs).detach())
+                        unweighted.append(  # weight=None would crash in linear_combination_loss
+                            linear_combination_loss(out, tgt, weight=torch.ones_like(w0), **loss_kwargs).detach())
 
-            self.valid_loss_list_per_epoch.append(torch.mean(torch.tensor(epoch_val_loss)))
-            self.valid_comp_loss_per_epoch.append(comp_val_sum / len(self.validloader))
+            if per_event:
+                self.valid_loss_list_per_epoch.append(event_mean(epoch_val_loss, sizes))
+                self.valid_comp_loss_per_epoch.append(comp_val_sum / sum(sizes))
+            else:
+                self.valid_loss_list_per_epoch.append(torch.mean(torch.tensor(epoch_val_loss)))
+                self.valid_comp_loss_per_epoch.append(comp_val_sum / len(self.validloader))
+
+            counts = getattr(self.trainloader.sampler, "counts", None)
+            if counts:
+                save_draw_counts(self.save_path, counts, self.trainloader.dataset.df)
 
             # ---- Optional: epoch-level summaries (once per epoch) ----
             if self.logger is not None:
@@ -332,6 +367,11 @@ class MVtrainer:
 
             # ------------------- bookkeeping & plots -------------------
             should_stop = self._checkpoint_and_plot(epoch, scheme="LCL", n_vars=n_vars)
+            if diag:  # full precision, for picking epochs after training (pcnumu/eval/pick_epoch.py)
+                print(f"Epoch: {epoch}, valid_full: "
+                      f"checkpoint={float(self.valid_loss_list_per_epoch[-1])!r} "
+                      f"weight_block={float(torch.mean(torch.tensor(block_loss)))!r} "
+                      f"unweighted={float(event_mean(unweighted, sizes))!r}")
             if should_stop:
                 break
 
@@ -346,6 +386,8 @@ class MVtrainer:
 
     def train_LCL_wPredInvMass(self):
         """Hybrid loss training with richer analytics."""
+        if self.input_d.get("sampler"):
+            raise ValueError("sampler configs are supported by train_LCL only")
         loss_kwargs = self.input_d["loss"]["kwargs"]
         base_loss_names = loss_kwargs["base_loss_names"]
         coeffs = loss_kwargs["coefficients"]

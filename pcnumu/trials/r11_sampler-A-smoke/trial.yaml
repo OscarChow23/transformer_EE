@@ -1,0 +1,17 @@
+# Smoke test of r11_sampler-A: the sampler in a real Slurm job on the 2% smoke file, 2 epochs. Not a physics result.
+trial: r11_sampler-A-smoke
+status: planned
+baseline: r11_sampler-A
+hypothesis: >-
+  The job runs end to end: "sampler epoch" lines each epoch, a valid_full line each epoch, draw_counts.npz with 2 rows
+  summing to N, every epoch checkpoint kept, finite losses and predictions, no flattening plot. Also times an epoch.
+horns: [fhc]
+overrides:
+  model.epochs: 2
+horn_overrides:
+  fhc:
+    data_path: /data/nova/chow/transformerEE/datasets/mprod6_1/training_v3/derived/dataset_transformer_ee_fd_fhc_nonswap_training_v3_split_v3features_smoke.csv
+resources:
+  partition: test   # 2 h limit
+  time: "01:00:00"
+  mem: 32G

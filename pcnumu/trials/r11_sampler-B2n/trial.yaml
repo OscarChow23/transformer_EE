@@ -1,0 +1,13 @@
+# 20 Nov 2026: as r11_sampler-A, but every event once per epoch plus N extra draws towards the target
+# (2N draws per epoch, 25 epochs, the same draws as A's 50). Plan section 3.
+trial: r11_sampler-B2n
+status: planned
+baseline: r11_sampler-A
+hypothesis: >-
+  B2n: per-sample-edge target, every training event drawn once per epoch plus N extra draws (cell rate
+  max(1, lam * target)), 2N draws per epoch, 25 epochs. Against r11_sampler-A: the drawing method (confounded with
+  25% of target draws missing, as dense cells stay at their natural count).
+horns: [fhc]
+overrides:
+  sampler: {target: edges, edges: {"1": 5, "2": 6, "3": 8}, method: B2n}
+  model.epochs: 25

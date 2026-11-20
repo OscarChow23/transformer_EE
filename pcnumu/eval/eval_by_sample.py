@@ -41,6 +41,9 @@ WIDE_EDGES = np.array([0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 5, 6, 7, 8, 10, 12.5, 15,
 def plot_flattening(cfg, code_dir, out):
     """True-energy spectrum of the training rows before and after the run's flattening weights,
     with the weighter rebuilt exactly as training does (transformer_ee create_weighter)."""
+    if cfg.get("sampler"):  # training weights are 1 and the `weight` block is only a validation diagnostic
+        print("sampler config: training spectrum is in the sampler preflight; no flattening plot")
+        return
     sys.path.insert(0, code_dir)
     from transformer_ee.utils.weights import create_weighter  # pylint: disable=C0415
 

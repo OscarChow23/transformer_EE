@@ -155,6 +155,7 @@ class Normalized_Polars_Dataset_with_cache(Polars_Dataset): # pylint: disable=C0
         self.cached = {}
         self.stat = {}
         self.normalized = False
+        self.matched_weights = None  # sampler validation: per-row weight returned before the weighter's
 
     def statistic(self):
         """
@@ -248,6 +249,8 @@ class Normalized_Polars_Dataset_with_cache(Polars_Dataset): # pylint: disable=C0
                  if getattr(self.weighter, "needs_sample", False)
                  else self.weighter.getweight(_y0)]
             )
+            if self.matched_weights is not None:  # one float32 (2,) tensor: [matched, weighter]
+                _weight = torch.tensor([self.matched_weights[index], float(_weight)], dtype=torch.float32)
 
         return_tuple = (
             _vector,  # shape: (max_seq_len, vector_dim)

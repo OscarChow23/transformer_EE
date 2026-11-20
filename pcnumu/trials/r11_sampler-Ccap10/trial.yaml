@@ -1,0 +1,11 @@
+# 20 Nov 2026: as r11_sampler-A, but each event's expected draws per epoch capped at 10 (renormalised to N).
+# Plan section 3.
+trial: r11_sampler-Ccap10
+status: planned
+baseline: r11_sampler-A
+hypothesis: >-
+  Ccap10: per-sample-edge target, N draws per epoch, each event's expected draws per epoch min(lam * rate, 10).
+  Against r11_sampler-A: limiting repeats, at the cost of under-filling the top cells (18% of target draws missing).
+horns: [fhc]
+overrides:
+  sampler: {target: edges, edges: {"1": 5, "2": 6, "3": 8}, method: A, cap: 10}

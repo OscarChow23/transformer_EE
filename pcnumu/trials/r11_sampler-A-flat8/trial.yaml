@@ -1,0 +1,11 @@
+# 20 Nov 2026: as r11_sampler-A, but Alex's flat-to-8 GeV target (the only difference). Plan section 3.
+trial: r11_sampler-A-flat8
+status: planned
+baseline: r11_sampler-A
+hypothesis: >-
+  Alex Himmel's target: every sample flat from 1 to 8 GeV, each cell drawn in proportion to its width and split
+  equally among the samples present; N draws per epoch. Against r11_sampler-A: the target shape. Expected worst
+  case 965 draws of one event per epoch (FHC S1 7.5-8 GeV); matched validation is thin (about 1% effective size).
+horns: [fhc]
+overrides:
+  sampler: {target: flat8, method: A}

@@ -1,0 +1,20 @@
+# 20 Nov 2026: r08 with balanced sampling instead of flattening weights (r08 comparisons, arm 2, reference sampler;
+# plan pcnumu-analysis/plans/r08-comparisons-20261119/plan.md section 3, code plan sampler-implementation.md).
+# FHC screen. Fixed length, no early stopping, every checkpoint kept; best epoch picked afterwards (pick_epoch.py).
+trial: r11_sampler-A
+status: planned
+baseline: r08_per-sample-flat
+hypothesis: >-
+  Sampler A: per-sample-edge target (each sample flat in draws per GeV from 1 GeV to S1 5 / S2 6 / S3 8 GeV),
+  N draws per epoch with replacement, training weights 1, constant LR 1e-4. Checkpoint by matched validation
+  (weighted by expected draws); r08-weighted validation logged. Judged on the train-vs-validation gap and 1-3 GeV
+  bias and resolution against r08 and r11_r08-50ep. Single seed.
+horns: [fhc]
+overrides:
+  early_stopping.enabled: false
+add:
+  sampler: {target: edges, edges: {"1": 5, "2": 6, "3": 8}, method: A}
+  checkpointing: {keep_last_n_epoch_checkpoints: 50}
+resources:
+  mem: 80G
+  time: "12:00:00"  # 50 epochs at r08's 8.2 min/epoch is about 6.8 h; sampler loading unmeasured

@@ -410,7 +410,7 @@ def scan_data(cfg, rep, tmpdir, max_rows, overlap_files):
         stats = {c: {"n": 0, "nonfin": 0, "sum": 0.0, "sumsq": 0.0, "min": np.inf, "max": -np.inf, "eq0": 0, "eqm5": 0, "eqm1": 0}
                  for c in vec + sca}
         tvals = {t: [] for t in tgt}
-        train_fit = []
+        train_fit, valid_fit = [], []
         nprong, len_mismatch = {}, 0
         samples, keys, split_counts = {}, [], {}
         has_ids = all(c in header for c in ID_COLS)
@@ -453,6 +453,8 @@ def scan_data(cfg, rep, tmpdir, max_rows, overlap_files):
             if sc and sc in header and "sample" in header:  # the rows the loader fits its weighter on
                 tr = df.filter(pl.col(sc) == "train")
                 train_fit.append((tr[tgt[0]].cast(pl.Float64, strict=False).to_numpy(), tr["sample"].to_numpy()))
+                va = df.filter(pl.col(sc) == "valid")  # for the sampler's matched validation weights
+                valid_fit.append((va[tgt[0]].cast(pl.Float64, strict=False).to_numpy(), va["sample"].to_numpy()))
             base_len = None
             for c in vec:
                 s = df[c].fill_null("").replace("", "0").str.split(",")
@@ -532,6 +534,8 @@ def scan_data(cfg, rep, tmpdir, max_rows, overlap_files):
                                          np.concatenate([b for _, b in train_fit]), rep)
         elif wname is not None:
             rep.add("FAIL", "Targets & weights", f"precheck does not know weighter `{wname}`; it would go unchecked.")
+        if cfg.get("sampler"):
+            check_sampler(cfg, train_fit, valid_fit, rep, full_scan=not max_rows)
         # split
         n = kept
         sc = cfg.get("split_column")
@@ -627,6 +631,56 @@ def other_keys(path, tmpdir):
     finally:
         if tmp:
             os.remove(tmp)
+
+
+# Frozen training-split cell counts (sampler-target study, 19 Nov) of the files they were made from.
+FROZEN_COUNTS = {("/data/nova/chow/transformerEE/datasets/mprod6_1/training_v3/derived/"
+                  f"dataset_transformer_ee_fd_{h}_nonswap_training_v3_split_v3features.csv"):
+                 f"/data/nova/chow/pcnumu-analysis/studies/20261119_sampler-target-options/counts_{h}.npz"
+                 for h in ("fhc", "rhc")}
+
+
+def check_sampler(cfg, train_fit, valid_fit, rep, full_scan):
+    """Balanced sampler: rates fitted on the train rows and checked exactly as the loader does (sampler.fit_rates)."""
+    S = "Sampler"
+    sys.path.insert(0, rep.facts["code_dir"])
+    from transformer_ee.utils import sampler as smp  # pylint: disable=C0415
+    sc = cfg["sampler"]
+    rep.add("INFO", S, f"`sampler` {sc}: training weights are all 1; the `weight` block above weights validation only "
+                       "(logged as the r08-weighted diagnostic); the checkpoint uses matched validation weights.")
+    if dget(cfg, "early_stopping.enabled", False):
+        rep.add("FAIL", S, "early stopping is on; sampler trials run their full epoch count (plan section 3).")
+    if dget(cfg, "checkpointing.keep_last_n_epoch_checkpoints", 0) < dget(cfg, "model.epochs", 0):
+        rep.add("FAIL", S, "keep_last_n_epoch_checkpoints is below model.epochs; the best epoch is picked afterwards.")
+    if not train_fit:
+        rep.add("FAIL", S, "the sampler needs `sample` and the split column; not found.")
+        return
+    y, s = (np.concatenate(a) for a in zip(*train_fit))
+    yv, sv = (np.concatenate(a) for a in zip(*valid_fit))
+    try:
+        n = smp.cell_counts(y, s)
+        r = smp.fit_rates(y, s, sc)  # raises unless every rate invariant holds
+    except ValueError as e:
+        rep.add("FAIL", S, str(e))
+        return
+    rv = smp.rates_of(r, yv, sv)
+    ess = rv.sum() ** 2 / (rv ** 2).sum() / rv.size
+    draws = r * n
+    i, c = np.unravel_index(np.argmax(np.where(n > 0, r, 0)), r.shape)
+    shares = "/".join(f"{x:.1%}" for x in draws.sum(1) / draws.sum())
+    rep.add("INFO", S, f"{int(n.sum())} train rows, {draws.sum():.0f} expected draws per epoch; most expected draws of "
+                       f"one event per epoch {r[i, c]:.1f} (S{i + 1}, {smp.CELL_LO[c]:g}-{smp.CELL_HI[c]:g} GeV); "
+                       f"S1/S2/S3 draw shares {shares}; matched validation effective size {ess:.1%} of {rv.size} rows.")
+    rep.facts["sampler"] = {"config": sc, "train_rows": int(n.sum()), "max_rate": float(r[i, c]),
+                            "draw_shares": (draws.sum(1) / draws.sum()).tolist(), "valid_ess_frac": float(ess)}
+    frozen = FROZEN_COUNTS.get(cfg["data_path"])
+    if full_scan and frozen:  # same file, same loader row drop: the cell counts must be identical
+        fine = np.load(frozen)["n_train"]  # (3, 41): 0.25 GeV bins from 0, the last one >= 10 GeV
+        want = np.zeros_like(n)
+        np.add.at(want.T, smp._cells(0.25 * np.arange(fine.shape[1])), fine.T)  # pylint: disable=W0212
+        same = np.array_equal(n, want)
+        rep.add("INFO" if same else "FAIL", S, f"train cell counts {'equal' if same else 'DIFFER from'} the frozen "
+                                               f"study counts `{frozen}`.")
 
 
 def check_per_sample_weights(cfg, y, s, rep):

@@ -1,0 +1,17 @@
+# 20 Nov 2026: r08 unchanged except the sampler trials' stopping and checkpoint rules: the training-length reference
+# for r11_sampler-* (r08 FHC early-stopped at epoch 21 while still improving). Plan section 3.
+trial: r11_r08-50ep
+status: planned
+baseline: r08_per-sample-flat
+hypothesis: >-
+  r08 with early stopping off, 50 epochs, every checkpoint kept, best epoch picked afterwards by the same rules as
+  the sampler trials. Shows what r08 lost by stopping at epoch 21 and removes the training-length confound.
+horns: [fhc]
+overrides:
+  early_stopping.enabled: false
+add:
+  checkpointing: {keep_last_n_epoch_checkpoints: 50}
+  log_valid_full: true
+resources:
+  mem: 80G
+  time: "12:00:00"  # 50 epochs at r08's 8.2 min/epoch is about 6.8 h

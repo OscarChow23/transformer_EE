@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from transformer_ee.dataloader.load import get_train_valid_test_dataloader  # noqa: E402
+from transformer_ee.utils import sampler as smp  # noqa: E402
 from test_per_sample_weights import FHC, reference  # noqa: E402
 
 SMOKE = ("/data/nova/chow/transformerEE/datasets/mprod6_1/training_v3/derived/"
@@ -81,6 +82,7 @@ class LoaderWeights(unittest.TestCase):
         self.assertIs(self.valid.dataset.weighter, wt)
         n = 0
         for vec, sca, mask, tgt, w in self.batches(self.valid, 8):
+            self.assertEqual(tuple(w.shape), (tgt.shape[0], 1))  # no sampler: one weight column, as before
             y = tgt[:, 0].numpy().astype(np.float64)
             s = self.sample_of(sca)
             np.testing.assert_allclose(w[:, 0].numpy(), wt.getweight(y, s), rtol=1e-6)
@@ -93,6 +95,65 @@ class LoaderWeights(unittest.TestCase):
         if ds.use_cache:
             self.assertIn(3, ds.cached)
         self.assertTrue(torch.equal(first[4], second[4]))
+
+
+class SamplerLoader(unittest.TestCase):
+    """A-flat8 sampler through the real loaders (num_workers=2), with one train and one valid row dropped as null:
+    train weights 1 and drawn by the sampler; valid weights [rate / mean_valid(rate), train-fitted r08]; test as before.
+    (The 6,000-row slice has no S2 train rows at 5.5-6 GeV, which the edges target needs; edges runs in the preflight.)"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        df = pl.read_csv(SMOKE, infer_schema_length=0).sample(n=6000, seed=20261110)
+        cfg = json.load(open(R05))
+        col = cfg["scalar"][0]
+        drop = [int(np.flatnonzero(df["split"].to_numpy() == k)[0]) for k in ("train", "valid")]
+        keep = ~pl.Series(np.isin(np.arange(df.height), drop))
+        df = df.with_columns(pl.when(keep).then(pl.col(col)).otherwise(None).alias(col))
+        path = Path(cls.tmp.name) / "slice.csv"
+        df.write_csv(path)
+        cfg.update(data_path=str(path), num_workers=2, batch_size_train=97, batch_size_valid=31, batch_size_test=50,
+                   seed=1, weight={"name": "PerSampleFlatWeights", "kwargs": {"per_sample": FHC}},
+                   sampler={"target": "flat8", "method": "A"})
+        cls.cfg = json.loads(json.dumps(cfg))
+        cls.train, cls.valid, cls.test, _ = get_train_valid_test_dataloader(cls.cfg)
+        rows = {k: df.filter(keep & (pl.col("split") == k)) for k in ("train", "valid")}
+        ys = {k: (r["trueE"].cast(pl.Float64).to_numpy(), r["sample"].cast(pl.Int64).to_numpy()) for k, r in rows.items()}
+        table = smp.fit_rates(*ys["train"], cls.cfg["sampler"])
+        rv = smp.rates_of(table, *ys["valid"])
+        cls.want_matched = (rv / rv.mean()).astype(np.float32)
+        cls.want_r08 = cls.valid.dataset.weighter.getweight(*ys["valid"])
+        cls.n_train = rows["train"].height
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_train_drawn_with_unit_weights(self):
+        self.assertIsInstance(self.train.sampler, smp.BalancedSampler)
+        self.assertEqual(len(self.train.dataset), self.n_train)  # the dropped train row is gone
+        self.assertEqual(len(self.train.sampler), self.n_train)
+        n = 0
+        for vec, sca, mask, tgt, w in self.train:
+            self.assertEqual(tuple(w.shape), (tgt.shape[0], 1))
+            self.assertTrue(torch.all(w == 1))
+            n += tgt.shape[0]
+        self.assertEqual(n, self.n_train)
+        self.assertGreater(self.train.sampler.counts[-1].max(), 1)  # repeats were drawn and served
+
+    def test_valid_matched_then_r08(self):
+        w = torch.cat([b[4] for b in self.valid])
+        self.assertEqual(w.dtype, torch.float32)
+        self.assertEqual(tuple(w.shape), (len(self.want_matched), 2))  # row-aligned after the dropped valid row
+        np.testing.assert_array_equal(w[:, 0].numpy(), self.want_matched)
+        np.testing.assert_allclose(w[:, 1].numpy(), self.want_r08, rtol=1e-6)
+
+    def test_test_set_and_repeated_index(self):
+        w = next(iter(self.test))[4]
+        self.assertEqual(tuple(w.shape), (w.shape[0], 1))
+        ds = self.train.dataset
+        self.assertTrue(all(torch.equal(a, b) for a, b in zip(ds[5], ds[5])))
 
 
 if __name__ == "__main__":
