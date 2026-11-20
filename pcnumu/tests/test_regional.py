@@ -171,6 +171,13 @@ def test_end_to_end_v1_names_unchanged_and_v2_reproduces_v1():
     assert hk in out["v2"][2]["r06"] and not any(k.startswith("contam") for k in out["v2"][2]["r06"])
 
 
+def test_migration_matrix_bins():
+    from pcnumu.eval.compare import MATRIX_EDGES, matrix_counts
+    assert MATRIX_EDGES.size == 18 and MATRIX_EDGES[10] == 2.8 and MATRIX_EDGES[11] == 3.0
+    h = matrix_counts(np.array([0.5, 1.0, 2.99, 3.0, 6.0, 50.0]), np.array([-1.0, 1.19, 3.49, 5.99, 6.0, 1.0]))
+    assert h.sum() == 6 and h[0, 0] == h[1, 1] == h[10, 11] == h[11, 16] == h[17, 17] == h[17, 1] == 1
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

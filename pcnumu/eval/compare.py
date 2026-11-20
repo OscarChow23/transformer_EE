@@ -37,6 +37,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from pcnumu.core import data, oscillation as osc, plots, regional as rg, report, style  # noqa: E402
 from pcnumu.core.metrics import (WINDOW, ellipse_axes, ellipse_fraction, in_headline_window,  # noqa: E402
                                  inside_ellipse, relative_error, stats)
+from matplotlib.colors import Normalize  # noqa: E402
 
 RUNS_ROOT = "/data/nova/chow/pcnumu-runs"
 V1_DIR = "/data/nova/chow/pcnumu-analysis/studies/20261116_regional-comparison-v1"
@@ -588,7 +589,7 @@ YLIM_BINNED = (0.01, 100.0)  # percent; fixed for every case (decided 18 Nov) so
 
 def draw_binned(ax, s, S):
     """Per model: central contam only (Oscar, 18 Nov: bands omitted for clarity), oscillated bold and
-    unoscillated faint; bins with no source events are left blank (they live in comparison.md)."""
+    unoscillated light; bins with no source events are left blank (they live in comparison.md)."""
     e = np.asarray(s["cuts"]["reco_bins"], float)
     for i, m in enumerate(s["models"]):
         st = style.SERIES[i]
@@ -600,6 +601,66 @@ def draw_binned(ax, s, S):
                       label=m if wt == "osc" else None)  # baseline=None: no drops to the floor beside gaps
 
 
+# migration matrix: 0-1 underflow, 0.2 GeV to 3, 0.5 GeV to 6, then overflow (Linda and Oscar, 18 Nov)
+MATRIX_EDGES = np.r_[0.0, np.arange(1.0, 3.0, 0.2).round(1), np.arange(3.0, 6.01, 0.5)]
+
+
+def matrix_counts(t, p):
+    """counts[true bin, reco bin]; below 0 goes to the first bin, >= 6 GeV to the overflow bin."""
+    n = MATRIX_EDGES.size
+    i, j = (np.searchsorted(MATRIX_EDGES, np.clip(x, 0, None), side="right") - 1 for x in (t, p))
+    return np.bincount(i * n + j, minlength=n * n).reshape(n, n)
+
+
+def matrix_figure(counts, horn, sample, d):
+    """2x2 models, raw event counts per cell (Oscar, 18 Nov); overflow drawn as the 6-7 GeV strip."""
+    e = np.r_[MATRIX_EDGES, 7.0]
+    # linear z (Oscar, 18 Nov); the overflow corner would swamp it, so it saturates and its count is printed
+    top = max(np.r_[h[:-1].ravel(), h[-1, :-1]].max() for h in counts.values())
+    norm = Normalize(0, top)
+    fig, axes = style.figure(ncols=2, nrows=2, size=(5.4, 5.0), sharex=True, sharey=True)
+    for ax, (label, h) in zip(axes.flat, counts.items()):
+        im = ax.pcolormesh(e, e, np.ma.masked_where(h == 0, h).T, norm=norm, rasterized=True)
+        ax.plot([0, 6], [0, 6], ls="--", color=style.INK, lw=1)
+        ax.axvline(6, color=style.MUTED, lw=0.8), ax.axhline(6, color=style.MUTED, lw=0.8)
+        ticks = [0, 1, 2, 3, 4, 5, 6.5]
+        ax.set_xticks(ticks, [*map(str, ticks[:-1]), r"$\geq$6"]), ax.set_yticks(ticks, [*map(str, ticks[:-1]), r"$\geq$6"])
+        style.tag(ax, label)
+        if h[-1, -1] > top:
+            ax.text(6.5, 6.5, f"{h[-1, -1]:,}", ha="center", va="center", fontsize=8.5)
+    style.header(axes[0, 1], "", f"{style.HORN[horn]} · {sample_label(sample)}")
+    fig.supxlabel(style.E_TRUE, fontsize=15), fig.supylabel(style.E_RECO.replace("energy", "neutrino energy"), fontsize=15)
+    fig.tight_layout()
+    fig.colorbar(im, ax=axes, shrink=0.8, pad=0.02, extend="max").set_label("Events")
+    style.save(fig, d, "migration_matrix", caption=(
+        f"Migration matrix per model, {style.HORN[horn]} {sample_label(sample)} test events, unoscillated, unit "
+        "weights, raw test-set event counts per cell (bins differ in width, so counts are per bin, not per GeV). Bins: 0-1 GeV, 0.2 GeV to 3 GeV, 0.5 GeV to 6 GeV, "
+        "overflow >= 6 GeV (drawn 6-7 GeV). Empty cells blank; the overflow corner (both >= 6 GeV) is beyond the colour scale and its count is printed in it. Raw counts in migration_matrix.csv."))
+    with open(os.path.join(d, "migration_matrix.csv"), "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["model", "true_lo", "true_hi", "reco_lo", "reco_hi", "count"])
+        hi = [*MATRIX_EDGES[1:], "inf"]
+        for label, h in counts.items():
+            for i, j in zip(*np.nonzero(h)):
+                w.writerow([label, MATRIX_EDGES[i], hi[i], MATRIX_EDGES[j], hi[j], int(h[i, j])])
+
+
+def cmd_matrix(a):
+    models = resolve_models(a.horn, a.runs_root)
+    ref, _ = load_all(models, "123")
+    style.use()
+    for sample in ("1", "2", "3", "23"):
+        d = os.path.join(a.out_dir, a.horn, f"s{sample}")
+        if not os.path.isdir(d):
+            sys.exit(f"{d} missing: run compare.py regional first")
+        sel = np.isin(ref["smp"], list(sample))
+        t = ref["true"]["trueE"][sel]
+        counts = {m["label"]: matrix_counts(t, m["pred_all"]["trueE"][sel]) for m in models}
+        assert all(h.sum() == t.size for h in counts.values())
+        matrix_figure(counts, a.horn, sample, d)
+        print(f"matrix {d}")
+
+
 def contamination_figure(s, d):
     c = s["cuts"]
     fig, axes = style.figure(ncols=2, size=(6.4, 5.6))
@@ -608,14 +669,14 @@ def contamination_figure(s, d):
         ax.set_xlim(c["reco_bins"][0], c["reco_bins"][-1])
         ax.set_yscale("log")
         ax.set_ylim(*YLIM_BINNED)
-        style.header(ax, "", f"{style.HORN[s['horn']]} · {sample_label(s['sample'])} · osc. Asimov Z")
+        style.header(ax, "", f"{style.HORN[s['horn']]} · {sample_label(s['sample'])}")
         style.labels(ax, style.E_RECO, f"Fraction of reco bin with {tex(S)} [%]")
-    axes[0].legend(loc="upper left", title="bold: oscillated\nfaint: unoscillated", title_fontsize=10)
+    axes[0].legend(loc="upper left", title="bold: oscillated (Asimov Z)\nlight: unoscillated", title_fontsize=10)
     fig.tight_layout()
     style.save(fig, d, "contamination", caption=(
         f"Fraction of each reconstructed-energy bin whose true energy is in the source range (left 4-6 GeV, "
         f"right >= 6 GeV), per model, {style.HORN[s['horn']]} {sample_label(s['sample'])} test events; bold "
-        "oscillated at Asimov Z, faint unoscillated. MC statistical uncertainties are omitted for clarity; bins "
+        "oscillated at Asimov Z, light unoscillated. MC statistical uncertainties are omitted for clarity; bins "
         "with no source events are left blank (intervals and upper limits in comparison.md). "
         f"{CAVEAT} Truth population: {s['truth_population']['status']}."))
 
@@ -689,7 +750,7 @@ def render_md_v2(s, summary_sha):
 
 def render_v2(loaded):
     style.use()
-    sp = [x for x in plot_specs(loaded[0][1]["cuts"]) if x[0] != "migration_rate"]
+    sp = plot_specs(loaded[0][1]["cuts"])
     shared = {name: limits([series(s, metric, windows, nm) for _, s, _ in loaded], zero)
               for name, _, _, metric, windows, nm, zero in sp}
     for d, s, sha in loaded:
@@ -752,6 +813,11 @@ def main():
     p = sp.add_parser("render", help="plots and comparison.md from regional summary.json files")
     p.add_argument("dirs", nargs="+", help="folders holding summary.json (same sample, FHC and/or RHC)")
     p.set_defaults(fn=cmd_render)
+    p = sp.add_parser("matrix", help="migration matrices (2x2 models) into an existing regional version directory")
+    p.add_argument("--horn", required=True, choices=["fhc", "rhc"])
+    p.add_argument("--out-dir", required=True, help="version directory holding <horn>/s<sample>/")
+    p.add_argument("--runs-root", default=RUNS_ROOT)
+    p.set_defaults(fn=cmd_matrix)
     a = ap.parse_args()
     a.fn(a)
 
