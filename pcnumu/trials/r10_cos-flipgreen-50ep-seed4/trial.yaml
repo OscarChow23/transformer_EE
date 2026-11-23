@@ -1,0 +1,14 @@
+# 23 Nov 2026: r10_cos-flipgreen-50ep repeated at seed 4, nothing else changed (run-to-run spread, plan
+# r08-comparisons-20261119 section 2, stage 2; Oscar chose seeds 2-4, early-stopped and 50-epoch versions).
+trial: r10_cos-flipgreen-50ep-seed4
+status: planned
+baseline: r10_cos-flipgreen-50ep
+hypothesis: >-
+  Same flipped-green cosine LR, 50 epochs with early stopping off and best epoch picked afterwards, as
+  r10_cos-flipgreen-50ep (seed 1); only the seed differs. Also checks the replayed early stop against r10_cos-flipgreen-seed4.
+horns: [fhc]
+overrides:
+  seed: 4
+resources:
+  mem: 80G
+  time: "12:00:00"  # seed 1 took 5.8 h
