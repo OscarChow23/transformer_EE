@@ -1,0 +1,14 @@
+# 24 Nov 2026: r11_r08-50ep repeated at seed 3, nothing else changed: the constant-LR baseline for the 50-epoch
+# flipped-green run-to-run spread (plan r08-comparisons-20261119 section 2, stage 2; Oscar, 24 Nov).
+trial: r11_r08-50ep-seed3
+status: planned
+baseline: r11_r08-50ep
+hypothesis: >-
+  Same as r11_r08-50ep (r08, early stopping off, 50 epochs, every checkpoint kept, best epoch picked afterwards; seed 1);
+  only the seed differs. Also checks the replayed early stop against r08_per-sample-flat-seed3.
+horns: [fhc]
+overrides:
+  seed: 3
+resources:
+  mem: 80G
+  time: "12:00:00"  # seed 1 took 5.8 h

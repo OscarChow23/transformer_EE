@@ -1,0 +1,15 @@
+# 24 Nov 2026: r08_per-sample-flat repeated at seed 3, FHC only, nothing else changed: the constant-LR baseline for the
+# flipped-green run-to-run spread (plan r08-comparisons-20261119 section 2, stage 2; Oscar chose seeds 2-4, early-stopped
+# and 50-epoch versions, to compare with r10_cos-flipgreen seeds 1-4). Run folder pcnumu-runs/r08/ (nested, 19 Nov).
+trial: r08_per-sample-flat-seed3
+status: planned
+baseline: r08_per-sample-flat
+hypothesis: >-
+  Same per-sample flattening, constant LR 1e-4 and r08 early stopping as r08_per-sample-flat (seed 1); only the seed
+  differs (initial weights and batch order). With seeds 1-4 this is the constant-LR run-to-run spread.
+horns: [fhc]
+overrides:
+  seed: 3
+resources:
+  mem: 80G
+  time: "10:00:00"  # r08 FHC (seed 1) stopped at epoch 21 after 3.0 h
