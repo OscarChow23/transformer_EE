@@ -43,5 +43,10 @@ def bias_resolution_panels(series, edges, xlabel, centers=None, logx=False, tag=
     style.labels(ax2, xlabel, "Resolution [%]")
     if tag:
         style.tag(ax1, tag + f"\nbins with ≥ {MIN_PER_BIN} events")
-    ax1.legend(loc="upper right", fontsize=10)
+    if len(series) > 5:  # many curves: legend under the panels so it never covers data
+        fig.subplots_adjust(bottom=0.17)
+        h, lab = ax1.get_legend_handles_labels()
+        fig.legend(h, lab, loc="lower center", ncol=4, fontsize=10, bbox_to_anchor=(0.5, 0.0))
+    else:
+        ax1.legend(loc="upper right", fontsize=10)
     return fig, (ax1, ax2)

@@ -59,16 +59,33 @@ def change_text(spec, res, horn):
         return "root (imported run)"
     diff = res.get("runs", {}).get(horn, {}).get("settings_vs_baseline", {})
     parts = [f"{k} {v[0]} → {v[1]}" for k, v in sorted(diff.items())]
-    base = str(spec.get("baseline", "")).split("_")[0]
+    base = str(spec.get("baseline", ""))
+    if base.split("_")[0] != str(spec["trial"]).split("_")[0]:  # same round (r11 vs r11_sampler-A): keep the full name
+        base = base.split("_")[0]
     return (f"vs {base}: " + "; ".join(parts)) if parts else f"vs {base}: no setting change"
 
 
+PICK_RULE = "smoothed"  # plan r08-comparisons-20261119 section 3: fixed before results
+
+
+def scorecard_dir(tdir, horn):
+    """(scorecard folder, picks summary or None). A fixed-length run (no early stop) has no scorecard/ of its
+    own: its model is the checkpoint pick_epoch.py chose by PICK_RULE, scored in picks/scorecard_<rule>/."""
+    own = os.path.join(tdir, horn, "scorecard")
+    picks_p = os.path.join(tdir, horn, "picks", "picks.json")
+    if os.path.exists(os.path.join(own, "scorecard.json")) or not os.path.exists(picks_p):
+        return own, None
+    picks = json.load(open(picks_p))
+    return picks["picks"][PICK_RULE]["scorecard"], picks
+
+
 def row_for(tdir, horn):
-    card_p = os.path.join(tdir, horn, "scorecard", "scorecard.json")
+    sc_dir, picks = scorecard_dir(tdir, horn)
+    card_p = os.path.join(sc_dir, "scorecard.json")
     if not os.path.exists(card_p):
         return None
     card = json.load(open(card_p))
-    peak_p = os.path.join(tdir, horn, "scorecard", "peak_metrics.json")
+    peak_p = os.path.join(sc_dir, "peak_metrics.json")
     peak = json.load(open(peak_p)) if os.path.exists(peak_p) else None
     spec, res, commit = load_trial(tdir)
     r = {"trial": spec["trial"], "horn": horn, "status": spec.get("status", ""),
@@ -76,7 +93,11 @@ def row_for(tdir, horn):
          "commit": commit or "",  # the GO-signed commit; imported root trials have none
          "fingerprint": card["test_set"]["fingerprint_sha256"],
          "best_epoch": card["training"]["best_epoch"], "epochs_run": card["training"]["epochs_run"],
-         "model_dir": card["model_dir"], "run_dir": card["run_dir"],
+         "model_dir": card["model_dir"], "run_dir": card["run_dir"], "scorecard_dir": sc_dir,
+         "checkpoint_rule": f"pick_epoch {PICK_RULE}" if picks else "best_model (training job)",
+         "pick_epochs": "; ".join(f"{k} {v['epoch']}" for k, v in picks["picks"].items()) if picks else "",
+         "replay_stop_epoch": picks["replay_stop_epoch"] if picks else None,
+         "sampler": bool(json.load(open(os.path.join(card["model_dir"], "input.json"))).get("sampler")),
          "hypothesis": spec.get("hypothesis", "")}
     for t in ["trueE", "trueLepE"]:
         for s in SAMPLES:
@@ -120,25 +141,27 @@ def regional_sections(root):
     md, shown = [], set()
     for smp, name in REGIONAL_SAMPLES:
         sums = {h: os.path.join(root, h, f"s{smp}", "summary.json") for h in HORNS}
-        if not all(os.path.exists(p) for p in sums.values()):
-            md += [f"### {name}", "", f"No regional comparison for both horns in `{root}`.", ""]
+        sums = {h: p for h, p in sums.items() if os.path.exists(p)}  # a set may be one horn only (r10/r11: FHC)
+        if not sums:
+            md += [f"### {name}", "", f"No regional comparison in `{root}`.", ""]
             continue
         S = {h: json.load(open(p)) for h, p in sums.items()}
-        s0 = S[HORNS[0]]
+        horns = list(S)
+        s0 = S[horns[0]]
         c, models = s0["cuts"], s0["models"]
-        trials = {m["label"]: m["trial"] for m in s0["provenance"]["models"]}
+        trials = {m["label"]: os.path.basename(m["trial"]) for m in s0["provenance"]["models"]}  # rNN/<trial> -> <trial>
         shown.update(trials.values())
         dest = wtxt(c["reco_destination"])
 
         def tab(metric, windows, nkey, signed=False, show_n=True):
             head = ["model"] + [f"{h.upper()} {wtxt(w)}" + (f" (N={S[h]['results'][s0['reference_model']][f'{nkey}|{wkey(w)}']['value']:,})" if show_n else "")
-                                for h in HORNS for w in windows]
+                                for h in horns for w in windows]
             rows = [[f"[[#{trials[m]}\\|{m}]]"] + [regional_cell(S[h]["results"][m][f"{metric}|{wkey(w)}"], signed)
-                                                    for h in HORNS for w in windows] for m in models]
+                                                    for h in horns for w in windows] for m in models]
             return ["| " + " | ".join(head) + " |", "|---|" + "---:|" * (len(head) - 1)] + \
                    ["| " + " | ".join(r) + " |" for r in rows] + [""]
 
-        md += [f"### {name}", "",
+        md += [f"### {name}" + ("" if len(horns) == len(HORNS) else f" ({', '.join(h.upper() for h in horns)} only)"), "",
                f"Plots and full tables with intervals: `{root}/<horn>/s{smp}/` (`comparison.md`, `*.png`).", ""]
         if len(smp) > 1:
             md += ["Samples 2 and 3 pooled: test events combined at MC proportions, unit weights.", ""]
@@ -147,12 +170,13 @@ def regional_sections(root):
         if "reco_bins" in c:  # v2: headline feed-down table; oscillated only once the truth population is verified
             hk, srcs = wkey(c["headline_destination"]), c["migration_sources"] + [c["migration_all"]]
             wts = ["unosc"] + (["osc"] if all(S[h]["truth_population"]["status"] == "verified"
-                                              and S[h]["truth_population"]["evidence"].strip() for h in HORNS) else [])
-            head = ["model"] + [f"{h.upper()} {wtxt(w)} {wt}" for h in HORNS for wt in wts for w in srcs]
+                                              and S[h]["truth_population"]["evidence"].strip() for h in horns) else [])
+            head = ["model"] + [f"{h.upper()} {wtxt(w)} {wt}" for h in horns for wt in wts for w in srcs]
             rows = [[f"[[#{trials[m]}\\|{m}]]"] + [regional_cell(S[h]["results"][m][f"window|{wt}|{wkey(w)}|{hk}"], False)
-                                                    for h in HORNS for wt in wts for w in srcs] for m in models]
+                                                    for h in horns for wt in wts for w in srcs] for m in models]
             md += [f"**Feed-down into reco {wtxt(c['headline_destination'])} [%]** (`contamination.png`): share of "
-                   "the reco window from each true source" + ("" if "osc" in wts else "; oscillated values withheld "
+                   "the reco window from each true source (block plot: `migration_contribution_reco"
+                   f"{hk}.png`)" + ("" if "osc" in wts else "; oscillated values withheld "
                    "until the truth population is verified"), "",
                    "| " + " | ".join(head) + " |", "|---|" + "---:|" * (len(head) - 1)] + \
                   ["| " + " | ".join(r) + " |" for r in rows] + [""]
@@ -176,8 +200,10 @@ def main():
     ap.add_argument("--runs-root", default=RUNS_ROOT)
     ap.add_argument("--reference", default="r05_v3data-allsamples_v3features")
     ap.add_argument("--md")
-    ap.add_argument("--regional", default=REGIONAL, help="compare.py regional version directory")
+    ap.add_argument("--regional", action="append",
+                    help="compare.py regional version directory; repeat for several model sets (default: the v2 r05-r09)")
     a = ap.parse_args()
+    a.regional = a.regional or [REGIONAL]
     found = glob.glob(os.path.join(a.runs_root, "r*")) + glob.glob(os.path.join(a.runs_root, "r*", "r*"))  # flat + rNN/
     tdirs = sorted((d for d in found if os.path.exists(spec_file(d))), key=os.path.basename)
     md = ["---", "title: TransformerEE — model comparison", "type: note", "created: 2026-11-04",
@@ -211,12 +237,23 @@ def main():
             w.writeheader()
             w.writerows(rows)
         fps.append(f"{horn.upper()} `{ref['fingerprint'][:12]}`")
-    md += ["## Regional comparison by sample", "",
-           f"What the plots and error bars mean: `{a.regional}/README.md`.", "",
-           f"Paired comparison of the models in each summary.json on the same held-out events per horn "
-           f"(test sets {', '.join(fps)}).", ""]
-    reg_md, shown = regional_sections(a.regional)
-    md += reg_md
+    shown = set()
+    for root in a.regional:
+        sets = {json.load(open(p)).get("model_set", "r05-r09") for p in glob.glob(os.path.join(root, "*", "s*", "summary.json"))}
+        md += [f"## Regional comparison by sample: {', '.join(sorted(sets)) or os.path.basename(root)}", "",
+               f"What the plots and error bars mean: `{root}/README.md`.", "",
+               f"Paired comparison of the models in each summary.json on the same held-out events per horn "
+               f"(test sets {', '.join(fps)}).", ""]
+        reg_md, sh = regional_sections(root)
+        md += reg_md
+        shown |= sh
+    if any(r["sampler"] for e in entries.values() for r in e.values() if r["trial"] in shown):
+        md += ["**Sampler trials (r11_sampler-*): read with these caveats.** (1) Their checkpoints were picked on "
+               "*matched* validation, which is weighted differently in each trial: do not compare validation-loss "
+               "values or curves across trials or with r08; rank them on the test-set numbers above. (2) A-flat8's "
+               "matched validation rests on about 1,100 effective events (RHC S1 7.5–8 GeV has none). (3) The replayed "
+               "r08 early-stop picks (Models section) use r08's validation flattening, which is not matched to the "
+               "sampler's training distribution.", ""]
     md += ["## Models", ""]
     for trial in sorted(t for t in entries if t in shown):
         e = entries[trial]
@@ -231,8 +268,10 @@ def main():
                       f"({REPO_URL}/blob/pcnumu-loop/pcnumu/trials/{trial}/trial.yaml); trained before the loop, "
                       "config imported and pinned by sha256")
         for horn, r in e.items():
-            md.append(f"- **{horn.upper()}:** {r['change']}; best epoch {r['best_epoch']} of {r['epochs_run']}. "
-                      f"Config `{r['model_dir']}/input.json`; scorecard `{r['run_dir']}/scorecard/`.")
+            pick = (f" Checkpoint by {r['checkpoint_rule']} (all picks: {r['pick_epochs']}; replayed r08 stop at "
+                    f"epoch {r['replay_stop_epoch']})." if r["pick_epochs"] else "")
+            md.append(f"- **{horn.upper()}:** {r['change']}; best epoch {r['best_epoch']} of {r['epochs_run']}.{pick} "
+                      f"Config `{r['model_dir']}/input.json`; scorecard `{r['scorecard_dir']}/`.")
         gr = os.path.join(os.path.dirname(any_r["run_dir"]), "go-record.md")
         if os.path.exists(gr):
             md.append(f"- **GO record:** `{gr}`")

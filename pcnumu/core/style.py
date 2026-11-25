@@ -29,7 +29,10 @@ INK, MUTED = "#000000", "#6b6b6b"
 SERIES = [  # runs or models compared in one figure, in order
     dict(color="#000000", marker="o", ls="-"), dict(color="#0b5fbf", marker="s", ls="--"),
     dict(color="#c81e1e", marker="^", ls="-."), dict(color="#2e7d32", marker="v", ls=":"),
-    dict(color="#7b3294", marker="D", ls=(0, (5, 1)))]
+    dict(color="#7b3294", marker="D", ls=(0, (5, 1))),
+    # 23 Nov: three more for the 8-model r10/r11 comparison
+    dict(color="#e08214", marker="P", ls=(0, (3, 1, 1, 1, 1, 1))), dict(color="#1b9e9e", marker="X", ls=(0, (1, 1))),
+    dict(color="#8c510a", marker="h", ls=(0, (8, 2, 2, 2)))]
 BARS = ["#0b5fbf", "#c81e1e", "#2e7d32", "#7b3294"]  # grouped/stacked bars, in series order
 SAMPLE_STYLE = {  # sample -> line style; the long label is the legend text
     "1": dict(color="#2f5d9e", marker="o", ls="-", label="S1: contained"),

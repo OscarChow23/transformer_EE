@@ -9,7 +9,7 @@ runs      like-for-like metrics of any runs, each on its own test events (not pa
           LABEL|RESULT_CSV (all rows of an older run) or LABEL|CONFIG|SAMPLE (a split_column run's test rows
           of one sample). Writes summary.csv/.md, relerr_<t>.png, vs_true_<t>.png and, when all runs share
           the same events, spectrum_<t>.png.
-regional  r05/r06/r08/r09 on the same held-out events of one horn and sample: regional bias/resolution,
+regional  a model set (--models; default r05/r06/r08/r09) on the same held-out events of one horn and sample: regional bias/resolution,
           ellipse fraction, migration into reco [1, 4) GeV, paired-bootstrap 68% intervals and pilot checks
           (definitions: pcnumu/core/regional.py). Model folders come from each trial's saved scorecard.
           --sample 23 pools samples 2 and 3. Writes OUT/<horn>/s<sample>/{summary.json, summary.csv, counts.csv, checks.json}; refuses to
@@ -38,12 +38,26 @@ from pcnumu.core import data, oscillation as osc, plots, regional as rg, report,
 from pcnumu.core.metrics import (WINDOW, ellipse_axes, ellipse_fraction, in_headline_window,  # noqa: E402
                                  inside_ellipse, relative_error, stats)
 from matplotlib.colors import Normalize  # noqa: E402
+from matplotlib.lines import Line2D  # noqa: E402
+from matplotlib.ticker import MaxNLocator  # noqa: E402
 
 RUNS_ROOT = "/data/nova/chow/pcnumu-runs"
 V1_DIR = "/data/nova/chow/pcnumu-analysis/studies/20261116_regional-comparison-v1"
-MODELS = [("r05", "r05_v3data-allsamples_v3features"), ("r06", "r06_flat-alpha001"),
-          ("r08", "r08_per-sample-flat"), ("r09", "r09_per-sample-flat-r05shares")]
-REFERENCE = "r05"
+# Model sets for `regional`/`matrix`: (label, trial folder under the runs root, scorecard folder under <trial>/<horn>/).
+# Fixed-length runs use the checkpoint picked by the agreed rule (pcnumu/eval/pick_epoch.py, smoothed matched
+# validation; plan r08-comparisons-20261119 section 3), whose scorecard lives in picks/scorecard_smoothed.
+PICKED = "picks/scorecard_smoothed"
+MODEL_SETS = {
+    "r05-r09": dict(reference="r05", models=[
+        ("r05", "r05_v3data-allsamples_v3features", "scorecard"), ("r06", "r06_flat-alpha001", "scorecard"),
+        ("r08", "r08_per-sample-flat", "scorecard"), ("r09", "r09_per-sample-flat-r05shares", "scorecard")]),
+    "r10-r11": dict(reference="r08", models=[  # 23 Nov: every r10/r11 run is one change from r08
+        ("r08", "r08_per-sample-flat", "scorecard"), ("r08-50ep", "r11/r11_r08-50ep", PICKED),
+        ("cosFG", "r10/r10_cos-flipgreen", "scorecard"), ("cosFG-50ep", "r10/r10_cos-flipgreen-50ep", PICKED),
+        ("A", "r11/r11_sampler-A", PICKED), ("A-flat8", "r11/r11_sampler-A-flat8", PICKED),
+        ("B2n", "r11/r11_sampler-B2n", PICKED), ("Ccap10", "r11/r11_sampler-Ccap10", PICKED)]),
+}
+DEFAULT_SET = "r05-r09"
 REGIONAL_SCHEMA = "pcnumu-regional-comparison/1"
 REGIONAL_SCHEMA_V2 = "pcnumu-regional-comparison/2"
 TARGETS = ["trueE", "trueLepE"]
@@ -104,7 +118,8 @@ def cmd_runs(a):
         hi = 6.0 if t == "trueE" else 5.0
         fig, _ = plots.bias_resolution_panels(
             [(label, st, true[t], relative_error(pred[t], true[t])) for (label, _, true, pred), st in zip(runs, sty)],
-            np.arange(0.0, hi + 1e-9, 0.25), f"True {t} (GeV)", tag=t)
+            np.arange(WINDOW[0], hi + 1e-9, 0.25), f"True {t} (GeV)",
+            tag=f"{t}, true {t} ≥ {WINDOW[0]:g} GeV")
         style.save(fig, a.out_dir, f"vs_true_{t}", formats=("png",))
         # Shapes, not just errors: does the predicted spectrum reproduce the true one?
         if all(np.array_equal(runs[0][2][t], tr[t]) for _, _, tr, _ in runs):
@@ -129,10 +144,12 @@ def cmd_runs(a):
 
 
 # ======================= regional =======================
-def resolve_models(horn, runs_root):
+def resolve_models(horn, runs_root, model_set=DEFAULT_SET):
     out = []
-    for label, trial in MODELS:
-        sc_path = os.path.join(runs_root, trial, horn, "scorecard", "scorecard.json")
+    for label, trial, sc_dir in MODEL_SETS[model_set]["models"]:
+        sc_path = os.path.join(runs_root, trial, horn, sc_dir, "scorecard.json")
+        if not os.path.exists(sc_path):
+            sys.exit(f"{label}: no scorecard at {sc_path}")
         sc = json.load(open(sc_path))
         out.append(dict(label=label, trial=trial, scorecard_path=sc_path, scorecard_sha256=data.sha256_file(sc_path),
                         scorecard=sc, model_dir=sc["model_dir"]))
@@ -223,11 +240,16 @@ def v2_checks(a, point, events, weights, t, ref_fp, cuts):
         out.append(dict(name="6 v1 reproduction (exact)", passed=False, detail=f"missing {v1_path}"))
     else:
         v1 = json.load(open(v1_path))
-        problems, n = rg.v1_reproduction(point, v1["results"], cuts)
+        # models outside the v1 set (a different --models set) can't be reproduced; at least one must overlap
+        shared = {m: v for m, v in point.items() if m in v1["results"]}
+        problems, n = rg.v1_reproduction(shared, v1["results"], cuts)
+        if not shared:
+            problems.append("no model of this set is in the v1 summary")
         if v1["provenance"]["test_fingerprint_sha256"] != ref_fp:
             problems.append("v1 summary has a different test-set fingerprint")
         out.append(dict(name="6 v1 reproduction (exact)", passed=not problems,
                         detail=dict(v1_summary=v1_path, v1_summary_sha256=data.sha256_file(v1_path),
+                                    models_compared=sorted(shared), models_not_in_v1=sorted(set(point) - set(shared)),
                                     values_compared=n, problems=problems or "none")))
     w = weights["osc"]
     out.append(dict(name="7 oscillation weights finite and in [0, 1]",
@@ -267,7 +289,8 @@ def cmd_regional(a):
     out = os.path.join(a.out_dir, a.horn, f"s{a.sample}")
     if os.path.exists(out):
         sys.exit(f"refusing to overwrite {out}; choose a new version directory")
-    models = resolve_models(a.horn, a.runs_root)
+    models = resolve_models(a.horn, a.runs_root, a.models)
+    REFERENCE = MODEL_SETS[a.models]["reference"]
     print(f"{a.horn} sample {a.sample}: loading {len(models)} models")
     ref, id_scan = load_all(models, a.sample)
     axes = ellipse_axes(ref["fp"])
@@ -321,7 +344,7 @@ def cmd_regional(a):
     summary = dict(
         schema=REGIONAL_SCHEMA_V2 if v2 else REGIONAL_SCHEMA,
         created=datetime.datetime.now().isoformat(timespec="seconds"),
-        horn=a.horn, sample=a.sample, reference_model=REFERENCE, models=[m["label"] for m in models],
+        horn=a.horn, sample=a.sample, model_set=a.models, reference_model=REFERENCE, models=[m["label"] for m in models],
         cuts=cuts, units="fractions (display x100 as percent)", weights=weights_text,
         quantile_convention="numpy.quantile default (linear) via pcnumu.core.metrics.stats()",
         bootstrap=dict(n_boot=a.n_boot, seed=a.seed, rng="numpy default_rng", method="paired event bootstrap within "
@@ -443,7 +466,7 @@ def sample_label(sample):
 
 
 def bar_axes(s, title, ylabel):
-    fig, ax = style.figure(size=(8.8, 6))
+    fig, ax = style.figure(size=(max(8.8, 1.45 * len(s["models"]) + 2.5), 6))
     style.header(ax, title, f"{style.HORN[s['horn']]} · {sample_label(s['sample'])}")
     x = np.arange(len(s["models"]))
     ax.set_xticks(x, s["models"])
@@ -646,7 +669,9 @@ def matrix_figure(counts, horn, sample, d):
 
 
 def cmd_matrix(a):
-    models = resolve_models(a.horn, a.runs_root)
+    if len(MODEL_SETS[a.models]["models"]) != 4:
+        sys.exit("the migration-matrix figure is a 2x2 grid: 4-model sets only")
+    models = resolve_models(a.horn, a.runs_root, a.models)
     ref, _ = load_all(models, "123")
     style.use()
     for sample in ("1", "2", "3", "23"):
@@ -663,21 +688,41 @@ def cmd_matrix(a):
 
 def contamination_figure(s, d):
     c = s["cuts"]
-    fig, axes = style.figure(ncols=2, size=(6.4, 5.6))
-    for ax, S in zip(axes, c["migration_sources"]):
+    fig, grid = style.figure(ncols=2, nrows=2, size=(6.4, 3.4), sharex="col",
+                             gridspec_kw=dict(height_ratios=(4, 1), hspace=0.06))
+    for ax, S in zip(grid[0], c["migration_sources"]):
         draw_binned(ax, s, S)
         ax.set_xlim(c["reco_bins"][0], c["reco_bins"][-1])
         ax.set_yscale("log")
         ax.set_ylim(*YLIM_BINNED)
         style.header(ax, "", f"{style.HORN[s['horn']]} · {sample_label(s['sample'])}")
-        style.labels(ax, style.E_RECO, f"Fraction of reco bin with {tex(S)} [%]")
-    axes[0].legend(loc="upper left", title="bold: oscillated (Asimov Z)\nlight: unoscillated", title_fontsize=10)
+        style.labels(ax, None, f"Fraction of reco bin with {tex(S)} [%]")
+        ax.tick_params(labelbottom=False)
+    # denominator of every point: all events per reco bin (reference model, raw test counts, per 0.2 GeV since the
+    # bins widen above 2.4 GeV), in its own strip so the low-energy rise reads as a small denominator (Oscar, 24 Nov)
+    ref, e = s["reference_model"], np.asarray(c["reco_bins"], float)
+    N = np.array([s["results"][ref][rg.vkey("K", "-", "-", rg.wkey(bw))]["value"] for bw in rg.reco_bin_windows(c)])
+    N = N * 0.2 / np.diff(e) / 1e3
+    for ax in grid[1]:
+        ax.stairs(N, e, fill=True, color=style.MUTED, alpha=0.3, lw=0)
+        ax.set_ylim(0, 1.25 * N.max())
+        ax.yaxis.set_major_locator(MaxNLocator(2))
+        style.labels(ax, style.E_RECO, "$10^3$ events\n/ 0.2 GeV")
+        ax.text(0.985, 0.9, f"all events in the bin ({ref}, unosc.): the denominator", transform=ax.transAxes,
+                fontsize=8.5, color=style.MUTED, ha="right", va="top")
+    grid[0, 0].legend(loc="upper left", ncol=2, fontsize=9, handlelength=2.2, columnspacing=1.0, labelspacing=0.3,
+                      frameon=False)
+    key = [Line2D([], [], color=style.INK, lw=1.8), Line2D([], [], color=style.INK, lw=1.0, alpha=0.35)]
+    grid[0, 1].legend(key, ["oscillated (Asimov Z)", "unoscillated"], loc="upper left", fontsize=9, frameon=False)
     fig.tight_layout()
+    fig.subplots_adjust(hspace=0.06)
     style.save(fig, d, "contamination", caption=(
         f"Fraction of each reconstructed-energy bin whose true energy is in the source range (left 4-6 GeV, "
         f"right >= 6 GeV), per model, {style.HORN[s['horn']]} {sample_label(s['sample'])} test events; bold "
         "oscillated at Asimov Z, light unoscillated. MC statistical uncertainties are omitted for clarity; bins "
-        "with no source events are left blank (intervals and upper limits in comparison.md). "
+        "with no source events are left blank (intervals and upper limits in comparison.md). Lower strip: all "
+        f"test events per 0.2 GeV of reco energy for {s['reference_model']} (thousands, raw counts, unoscillated), "
+        "the denominator of every point; where it is small, a few source events give a high fraction. "
         f"{CAVEAT} Truth population: {s['truth_population']['status']}."))
 
 
@@ -716,7 +761,10 @@ def render_md_v2(s, summary_sha):
          + ("" if tp["status"] == "verified" else " (oscillated numbers not for use outside the group yet)") + ".",
          f"Percent; brackets = 68% paired-bootstrap interval ({s['bootstrap']['n_boot']} resamples); † = fewer than "
          f"{s['display']['low_count']} source events (Wilson band on raw counts); '< x' = no source events, 84% upper "
-         "limit. Resolution, bias and ellipse use the unoscillated test spectrum."]
+         "limit. Resolution, bias and ellipse use the unoscillated test spectrum.", "", "## Models", "",
+         table(["Model", "Trial", "Scorecard", "Seed", "Weighting"],
+               [[m["label"], m["trial"], os.path.relpath(os.path.dirname(m["scorecard"]), RUNS_ROOT), m["seed"],
+                 (m["weight"] or {}).get("name", "none")] for m in s["provenance"]["models"]])]
     L += stat("Resolution [%]", "resolution", c["resolution_windows"]) + stat("Bias [%]", "bias", c["bias_windows"]) \
         + stat("Ellipse fraction [%]", "ellipse_fraction", c["ellipse_windows"], "ellipse_n")
     for dest, label in ((c["headline_destination"], "headline"), (c["legacy_destination"], "legacy v1 window")):
@@ -748,15 +796,80 @@ def render_md_v2(s, summary_sha):
     return "\n".join(L)
 
 
+def contribution_block_figure(s, d, ylim):
+    """v1-style stacked contribution (Oscar, 23 Nov): share of a reco window's events with true 4-6 GeV and >= 6 GeV,
+    one block per model (not binned in reco energy), for the headline and legacy windows; left unoscillated, right
+    oscillated. The stack total must equal the stored all-sources (>= 4 GeV) value; its 68% interval is drawn."""
+    c, R = s["cuts"], s["results"]
+    x = np.arange(len(s["models"]))
+    names = []
+    for dest in (c["headline_destination"], c["legacy_destination"]):
+        dk = rg.wkey(dest)
+        lim = ylim[dk]
+        fig, axes = style.figure(ncols=2, size=(max(7.0, 0.95 * len(x) + 2.0), 6))
+        for ax, wt in zip(axes, ("unosc", "osc")):
+            bottom = np.zeros(len(x))
+            for j, S in enumerate(c["migration_sources"]):
+                v = np.array([np.nan_to_num(pct(R[m][rg.vkey("window", wt, rg.wkey(S), dk)])[0]) for m in s["models"]])
+                ax.bar(x, v, bottom=bottom, width=0.6, color=style.BARS[j], edgecolor="black", linewidth=0.85,
+                       label=tex(S), zorder=2)
+                for i, (b0, h) in enumerate(zip(bottom, v)):
+                    if h > 0.06 * lim[wt][1]:
+                        ax.text(i, b0 + h / 2, f"{h:.1f}", ha="center", va="center", fontsize=10, color="white")
+                bottom = bottom + v
+            tot = np.array([pct(R[m][rg.vkey("window", wt, rg.wkey(c["migration_all"]), dk)]) for m in s["models"]])
+            assert np.allclose(bottom, np.nan_to_num(tot[:, 0]), rtol=0, atol=1e-9), "stack total != >=4 GeV value"
+            e = np.isfinite(tot[:, 1])
+            ax.errorbar(x[e], tot[e, 0], yerr=[tot[e, 0] - tot[e, 1], tot[e, 2] - tot[e, 0]], fmt="none",
+                        ecolor="black", elinewidth=1, capsize=3, zorder=3, label=f"Total {tex(c['migration_all'])}, 68% interval")
+            ax.set_xticks(x, s["models"], rotation=30 if len(x) > 5 else 0, ha="right" if len(x) > 5 else "center")
+            ax.tick_params(axis="x", which="minor", bottom=False, top=False)
+            ax.set_xlim(-0.6, len(x) - 0.4)
+            ax.set_ylim(*lim[wt])
+            style.header(ax, "Unoscillated" if wt == "unosc" else "Oscillated (Asimov Z)",
+                         f"{style.HORN[s['horn']]} · {sample_label(s['sample'])}")
+        axes[0].set_ylabel(f"Fraction of {tex(dest, 'reco')} events [%]", loc="top")
+        axes[0].legend(loc="upper left", fontsize=10)
+        fig.tight_layout()
+        name = f"migration_contribution_reco{dk}"
+        style.save(fig, d, name, caption=(
+            f"Share of all {style.HORN[s['horn']]} {sample_label(s['sample'])} test events reconstructed in "
+            f"{txt(dest)} GeV whose true energy is 4-6 GeV (blue) or >= 6 GeV (red), per model; left unit weights "
+            "(unoscillated), right weighted by P(nu_mu->nu_mu) at Asimov Z. Error bar: central 68% paired event "
+            f"bootstrap interval ({s['bootstrap']['n_boot']} resamples) on the >= 4 GeV total; finite test events only, "
+            f"not training-seed variation. Reference model {s['reference_model']}. {CAVEAT}"))
+        names.append(name)
+    return names
+
+
+def contribution_block_ylim(loaded):
+    """{reco window: {weighting: (0, top)}}, shared by every folder rendered together."""
+    c = loaded[0][1]["cuts"]
+    return {rg.wkey(d): {wt: _block_ylim(loaded, wt, d) for wt in ("unosc", "osc")}
+            for d in (c["headline_destination"], c["legacy_destination"])}
+
+
+def _block_ylim(loaded, wt, dest):
+    tops = []
+    for _, s, _ in loaded:
+        c = s["cuts"]
+        for m in s["models"]:
+            v = pct(s["results"][m][rg.vkey("window", wt, rg.wkey(c["migration_all"]), rg.wkey(dest))])
+            tops.append(np.nanmax([v[0], v[2]]))
+    return 0.0, max(max(tops), 1e-9) * 1.35
+
+
 def render_v2(loaded):
     style.use()
     sp = plot_specs(loaded[0][1]["cuts"])
     shared = {name: limits([series(s, metric, windows, nm) for _, s, _ in loaded], zero)
               for name, _, _, metric, windows, nm, zero in sp}
+    shared["contribution_block"] = contribution_block_ylim(loaded)
     for d, s, sha in loaded:
         for name, title, ylabel, metric, windows, nm, zero in sp:
             grouped(s, d, name, title, ylabel, series(s, metric, windows, nm), shared[name], zero)
         contamination_figure(s, d)
+        contribution_block_figure(s, d, shared["contribution_block"])
         with open(os.path.join(d, "comparison.md"), "w") as f:
             f.write(render_md_v2(s, sha))
         print(f"rendered {d}")
@@ -795,12 +908,14 @@ def main():
     p.add_argument("--run", action="append", required=True, help="LABEL|RESULT_CSV or LABEL|CONFIG|SAMPLE")
     p.add_argument("--out-dir", required=True, help="fresh output directory; refuses an existing directory")
     p.set_defaults(fn=cmd_runs)
-    p = sp.add_parser("regional", help="paired regional comparison of r05/r06/r08/r09")
+    p = sp.add_parser("regional", help="paired regional comparison of one model set (default r05/r06/r08/r09)")
     p.add_argument("--horn", required=True, choices=["fhc", "rhc"])
     p.add_argument("--sample", required=True, choices=["1", "2", "3", "23"],
                    help="one sample, or 23 for samples 2 and 3 pooled")
     p.add_argument("--out-dir", required=True, help="version directory, e.g. pcnumu-analysis/studies/YYYYMMDD_regional-comparison-v2")
     p.add_argument("--runs-root", default=RUNS_ROOT)
+    p.add_argument("--models", choices=sorted(MODEL_SETS), default=DEFAULT_SET,
+                   help="model set (MODEL_SETS); the first-listed reference gets the paired differences")
     p.add_argument("--n-boot", type=int, default=500)
     p.add_argument("--seed", type=int, default=20261116)
     p.add_argument("--cuts", choices=sorted(rg.CUT_SETS), default="v1",
@@ -817,6 +932,8 @@ def main():
     p.add_argument("--horn", required=True, choices=["fhc", "rhc"])
     p.add_argument("--out-dir", required=True, help="version directory holding <horn>/s<sample>/")
     p.add_argument("--runs-root", default=RUNS_ROOT)
+    p.add_argument("--models", choices=sorted(MODEL_SETS), default=DEFAULT_SET,
+                   help="model set (MODEL_SETS); the first-listed reference gets the paired differences")
     p.set_defaults(fn=cmd_matrix)
     a = ap.parse_args()
     a.fn(a)
