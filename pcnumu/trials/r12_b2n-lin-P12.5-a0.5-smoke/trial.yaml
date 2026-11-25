@@ -1,0 +1,19 @@
+# Smoke test of r12_b2n-lin-P12.5-a0.5 on the 2% smoke file, 2 epochs, test partition: the first run of the sampler and
+# cyclic LR together. Checks the code path only; not a physics result.
+trial: r12_b2n-lin-P12.5-a0.5-smoke
+status: planned
+baseline: r12_b2n-lin-P12.5-a0.5
+hypothesis: >-
+  The job runs end to end on the smoke file with the B2n sampler and the linear cyclic LR together: sampler lines,
+  draw_counts.npz, finite losses, an "lr for next update" line per epoch following 1e-4 * (1 + 0.5 cos(2 pi (t - 6.25)
+  / 12.5)) with t in smoke-file B2n epochs, a valid_full line per epoch, both checkpoints kept, predictions written.
+horns: [fhc]
+overrides:
+  model.epochs: 2
+horn_overrides:
+  fhc:
+    data_path: /data/nova/chow/transformerEE/datasets/mprod6_1/training_v3/derived/dataset_transformer_ee_fd_fhc_nonswap_training_v3_split_v3features_smoke.csv
+resources:
+  partition: test   # 2 h limit
+  time: "01:00:00"
+  mem: 32G

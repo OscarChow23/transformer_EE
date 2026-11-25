@@ -1,0 +1,17 @@
+# 25 Nov 2026: r11_sampler-B2n with a linear cyclic LR added: lr = 1e-4 * (1 + a cos(2 pi (t - P/2) / P)), t in B2n epochs
+# (2N draws each), starting at the low point 1e-4 * (1 - a). Linda's 24 Nov suggestion (B2n + linear cosine, varying period
+# and smaller amplitudes, early stopping off). Sampler, 25 epochs, early stopping off and every checkpoint kept are
+# inherited from r11_sampler-B2n. Two cycles in 25 epochs.
+trial: r12_b2n-lin-P12.5-a0.5
+status: planned
+baseline: r11_sampler-B2n
+hypothesis: >-
+  B2n with a linear cosine LR (period 12.5 B2n epochs, amplitude 0.5, LR between 5e-5 and 1.5e-4) instead of
+  constant 1e-4: against r11_sampler-B2n, whether cycling the LR changes the 1-3 GeV resolution and S3 shoulder pull at
+  the picked checkpoint. Picked by its own matched validation loss (pick_epoch.py, smoothed), replayed-r08 pick as a check.
+horns: [fhc]
+add:
+  lr_scheduler: {form: linear, amplitude: 0.5, period_epochs: 12.5, peak_epoch: 6.25}
+resources:
+  mem: 80G
+  time: "12:00:00"  # resources are not inherited (loop.py); B2n (job 153) 25 epochs in 5 h 44 min
