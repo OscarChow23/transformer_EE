@@ -1,0 +1,17 @@
+# Smoke test of r12_flat-ext on the 2% smoke file, 2 epochs, test partition. Checks the code path only; not a physics result.
+trial: r12_flat-ext-smoke
+status: planned
+baseline: r12_flat-ext
+hypothesis: >-
+  The job runs end to end on the smoke file: PerSampleFlatWeights fitted with the extended per-sample block (log lines
+  per sample), finite losses, a valid_full line every epoch, every epoch checkpoint kept, predictions written.
+horns: [fhc]
+overrides:
+  model.epochs: 2
+horn_overrides:
+  fhc:
+    data_path: /data/nova/chow/transformerEE/datasets/mprod6_1/training_v3/derived/dataset_transformer_ee_fd_fhc_nonswap_training_v3_split_v3features_smoke.csv
+resources:
+  partition: test   # 2 h limit
+  time: "01:00:00"
+  mem: 32G

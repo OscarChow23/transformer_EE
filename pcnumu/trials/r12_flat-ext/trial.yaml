@@ -1,0 +1,24 @@
+# 25 Nov 2026: r11_r08-50ep (FHC, job 150) with only the per-sample flattening changed: extended range (lo 0.5 GeV,
+# removing r08's hard step at 1 GeV), gentler alpha, high-energy ease-back kept. Natural shares (no share key), as r08.
+# S1 flattened gently (alpha 0.2); compare r12_flat-ext-s1none, which differs only in S1.
+# Plan: vault training/2026-11-25-slope-limited-sampler-plan.md section 6 item 6 (alpha-only variant; values Oscar's, 25 Nov).
+trial: r12_flat-ext
+status: planned
+baseline: r08_per-sample-flat
+hypothesis: >-
+  Extending each sample's flattening down to 0.5 GeV with gentler alpha (S1 0.2, S2 0.1, S3 0.04) removes r08's 1 GeV weight step (S3 w(1.05)/w(0.95) about 0.91 vs r08 9.5) and limits weights (max/peak S1 5.9, S2 11, S3 26), reducing the S3 pull towards the 2 GeV peak without r08's sparse-bin weights, at no loss of 1-3 GeV resolution vs r11_r08-50ep. Same 50-epoch, no-early-stop rules; each run picked by its own weighted validation loss.
+horns: [fhc]
+overrides:
+  early_stopping.enabled: false
+horn_overrides:
+  fhc:
+    weight.kwargs.per_sample:
+      "1": {lo: 0.5, hi: 5.0, ease: 1.5, alpha: 0.2}
+      "2": {lo: 0.5, hi: 6.0, ease: 2.0, alpha: 0.1}
+      "3": {lo: 0.5, hi: 6.0, ease: 2.5, alpha: 0.04}
+add:
+  checkpointing: {keep_last_n_epoch_checkpoints: 50}
+  log_valid_full: true
+resources:
+  mem: 80G
+  time: "12:00:00"  # r11_r08-50ep (job 150) took 5 h 49 min; jobs 160-162 5 h 49 min to 6 h 03 min
