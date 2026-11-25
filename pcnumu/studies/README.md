@@ -15,6 +15,7 @@ anything that will be rerun on future trials belongs in `pcnumu/eval/` with its 
 | `20261110_r08-flattening-preview` | r08 per-sample flattening shape options | `pcnumu-analysis/studies/20261110_r08-flattening-preview/` |
 | `20261110_r08-loader-weight-check` | checking the r08 loader's weights against the preview | `pcnumu-runs/r08_…/check1_loader_weights.txt` |
 | `20261111_peak-pull-metric` | what the peak-pull metric measures, and v2 proposals | `pcnumu-analysis/studies/20261111_peak-pull-metric/` |
+| `20261120_muon-length-by-scheme` | muon prong length (S1, S2, S3) under r08 weights and the four r11 samplers | `pcnumu-analysis/studies/20261120_muon-length-by-scheme-fullrange/` (earlier runs: `…-by-scheme/` S1/S2 only, `…-s123/` with >25 m clipped into the last bin) |
 
 New studies write their outputs to `/data/nova/chow/pcnumu-analysis/studies/` under the same folder name.
 Each output folder records the script, commit and command that made it. Folders with an `IMPORTED.md` were
