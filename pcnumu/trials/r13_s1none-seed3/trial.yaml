@@ -1,0 +1,13 @@
+# 27 Nov 2026: r12_flat-ext-s1none repeated at seed 3, nothing else changed: run-to-run spread of the leading flattening
+# recipe, so s1none, P25-a0.5 and B2n can be ranked (they are within about 0.1 points of overall trueE resolution).
+trial: r13_s1none-seed3
+status: planned
+baseline: r12_flat-ext-s1none
+hypothesis: >-
+  Same as r12_flat-ext-s1none (seed 1, 50 epochs, every checkpoint kept); only the seed differs.
+horns: [fhc]
+overrides:
+  seed: 3
+resources:
+  mem: 80G
+  time: "12:00:00"  # seed 1 (job 170) took 6 h 54 min

@@ -1,0 +1,19 @@
+# Smoke test of r13_s1none-lin-P50-a0.5 on the 2% smoke file, 2 epochs, test partition. First cyclic LR on a flattening
+# (non-sampler) run. Checks the code path only; not a physics result.
+trial: r13_s1none-lin-P50-a0.5-smoke
+status: planned
+baseline: r13_s1none-lin-P50-a0.5
+hypothesis: >-
+  The job runs end to end on the smoke file with the linear cosine LR and PerSampleFlatWeights together: finite losses,
+  'lr for next update' lines following the formula (epochs counted in the smoke file's own steps per epoch), a
+  valid_full line every epoch, every epoch checkpoint kept, predictions written.
+horns: [fhc]
+overrides:
+  model.epochs: 2
+horn_overrides:
+  fhc:
+    data_path: /data/nova/chow/transformerEE/datasets/mprod6_1/training_v3/derived/dataset_transformer_ee_fd_fhc_nonswap_training_v3_split_v3features_smoke.csv
+resources:
+  partition: test   # 2 h limit
+  time: "01:00:00"
+  mem: 32G

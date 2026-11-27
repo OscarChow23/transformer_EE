@@ -1,0 +1,16 @@
+# 27 Nov 2026: r12_flat-ext-s1none (FHC, job 170) run for 100 epochs instead of 50, every checkpoint kept; nothing else
+# changed (same seed 1, so epochs 0-49 should repeat job 170's up to GPU nondeterminism). Oscar, 27 Nov: is the 50-epoch
+# gain overtraining? The unweighted validation loss and the test metrics were still improving at epoch 48.
+trial: r13_s1none-100ep
+status: planned
+baseline: r12_flat-ext-s1none
+hypothesis: >-
+  Training s1none past 50 epochs keeps improving or plateaus on held-out data (no overfitting); read from test scores of
+  checkpoints across all 100 epochs (unweighted validation, replayed-r08 and last-5 picks), not only one pick.
+horns: [fhc]
+overrides:
+  model.epochs: 100
+  checkpointing.keep_last_n_epoch_checkpoints: 100
+resources:
+  mem: 80G
+  time: "24:00:00"  # job 170 took 6 h 54 min for 50 epochs; 100 epochs about 14 h

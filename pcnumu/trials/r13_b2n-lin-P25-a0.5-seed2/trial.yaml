@@ -1,0 +1,14 @@
+# 27 Nov 2026: r12_b2n-lin-P25-a0.5 repeated at seed 2, nothing else changed: its run-to-run spread, against s1none's.
+# Pick rule fixed before training (Oscar, 27 Nov): see hypothesis; seed 1's best number came from the backup rule.
+trial: r13_b2n-lin-P25-a0.5-seed2
+status: planned
+baseline: r12_b2n-lin-P25-a0.5
+hypothesis: >-
+  Same as r12_b2n-lin-P25-a0.5 (B2n, one linear cosine LR cycle over 25 epochs, seed 1); only the seed differs. Pick rule
+  fixed at GO, the same for all three seeds (proposed: replayed-r08 early stop, pick_epoch.py replay_r08).
+horns: [fhc]
+overrides:
+  seed: 2
+resources:
+  mem: 80G
+  time: "12:00:00"  # seed 1 (job 169) took 5 h 51 min
