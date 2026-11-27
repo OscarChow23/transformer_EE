@@ -56,6 +56,18 @@ MODEL_SETS = {
         ("cosFG", "r10/r10_cos-flipgreen", "scorecard"), ("cosFG-50ep", "r10/r10_cos-flipgreen-50ep", PICKED),
         ("A", "r11/r11_sampler-A", PICKED), ("A-flat8", "r11/r11_sampler-A-flat8", PICKED),
         ("B2n", "r11/r11_sampler-B2n", PICKED), ("Ccap10", "r11/r11_sampler-Ccap10", PICKED)]),
+    # 26 Nov: r12 groups. Shared models first in the same order so they keep their colour in both sets.
+    "r12-lr": dict(reference="B2n", models=[  # r12 B2n + linear-cosine LR, each one change from B2n
+        ("r08", "r08_per-sample-flat", "scorecard"), ("cosFG-50ep", "r10/r10_cos-flipgreen-50ep", PICKED),
+        ("B2n", "r11/r11_sampler-B2n", PICKED),
+        ("B2n-lin-P6.25", "r12/r12_b2n-lin-P6.25-a0.5", PICKED),
+        ("B2n-lin-P12.5", "r12/r12_b2n-lin-P12.5-a0.5", PICKED)]),
+    "r12-flat": dict(reference="r08-50ep", models=[  # r12 extended flattening; same 50-epoch rules as r08-50ep
+        ("r08", "r08_per-sample-flat", "scorecard"), ("cosFG-50ep", "r10/r10_cos-flipgreen-50ep", PICKED),
+        ("B2n", "r11/r11_sampler-B2n", PICKED), ("r08-50ep", "r11/r11_r08-50ep", PICKED),
+        ("flat-ext", "r12/r12_flat-ext", PICKED),
+        # early-stopped view of flat-ext (studies/20261126_flat-ext-earlystop), the like-for-like partner of r08
+        ("flat-ext-ES", "r12/r12_flat-ext-earlystop", "scorecard")]),
 }
 DEFAULT_SET = "r05-r09"
 REGIONAL_SCHEMA = "pcnumu-regional-comparison/1"
