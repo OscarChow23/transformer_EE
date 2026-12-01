@@ -11,6 +11,9 @@
 Look (ROOT/thesis-like): Helvetica-like font (TeX Gyre Heros, bundled), ticks inward on all four
 sides with minor ticks, no grid, thin black frame, axis titles flush to the end of each axis,
 frameless legends. No figure titles: context goes in a short in-frame tag and the caption file.
+Model-comparison bar plots always put Model on the x-axis and the metric (resolution, bias,
+ellipse, feed-down, migration) on the y-axis as vertical grouped/stacked bars with numeric labels
+(never horizontal barh with models on the y-axis).
 """
 import os
 

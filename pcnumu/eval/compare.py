@@ -478,10 +478,15 @@ def sample_label(sample):
 
 
 def bar_axes(s, title, ylabel):
-    fig, ax = style.figure(size=(max(8.8, 1.45 * len(s["models"]) + 2.5), 6))
+    """Canonical model-comparison axes: ALWAYS Model on x-axis, metric on y-axis (never horizontal barh)."""
+    models = s["models"]
+    fig, ax = style.figure(size=(max(8.8, 1.78 * len(models) + 0.7), 6.8))
     style.header(ax, title, f"{style.HORN[s['horn']]} · {sample_label(s['sample'])}")
-    x = np.arange(len(s["models"]))
-    ax.set_xticks(x, s["models"])
+    x = np.arange(len(models))
+    max_len = max((len(str(m)) for m in models), default=0)
+    rotate = len(models) > 10 or (len(models) > 6 and max_len > 14)
+    ax.set_xticks(x, models, rotation=22 if rotate else 0, ha="right" if rotate else "center",
+                  fontsize=10.5 if rotate else 12)
     ax.set_xlim(-0.6, len(x) - 0.4)
     ax.tick_params(axis="x", which="minor", bottom=False, top=False)
     ax.set_xlabel("Model", loc="right")
@@ -489,9 +494,10 @@ def bar_axes(s, title, ylabel):
     return fig, ax, x
 
 
-def grouped(s, out, name, title, ylabel, ss, ylim, zero):
+def grouped(s, out, name, title, ylabel, ss, ylim, zero, labeled=True, caption=None):
+    """Vertical grouped bar plot: Model on x-axis, metric on y-axis, coloured per energy window with numeric labels."""
     fig, ax, x = bar_axes(s, title, ylabel)
-    width = 0.72 / len(ss)
+    width = 0.84 / len(ss)
     for j, (label, vals) in enumerate(ss):
         xs = x + (j - (len(ss) - 1) / 2) * width
         v = vals[:, 0]
@@ -502,13 +508,23 @@ def grouped(s, out, name, title, ylabel, ss, ylim, zero):
         e = ok & np.isfinite(vals[:, 1])
         ax.errorbar(xs[e], v[e], yerr=[v[e] - vals[e, 1], vals[e, 2] - v[e]], fmt="none", ecolor="black",
                     elinewidth=1, capsize=2.5, zorder=3)
+        if labeled:
+            for xi, vi, loi, hii in zip(xs[ok], v[ok], vals[ok, 1], vals[ok, 2]):
+                sgn = 1 if vi >= 0 else -1
+                txt = (f"{vi:+.2f}" if zero else f"{vi:.2f}").replace("-", "−")
+                end = max(vi, hii) if (sgn > 0 and np.isfinite(hii)) else (
+                    min(vi, loi) if (sgn < 0 and np.isfinite(loi)) else vi)
+                ax.annotate(txt, (xi, end), xytext=(0, 4 * sgn), textcoords="offset points",
+                            ha="center", va="bottom" if sgn > 0 else "top",
+                            fontsize=8.5, annotation_clip=False)
         for xi in xs[~ok]:
             ax.text(xi, 0, "n/a", ha="center", va="bottom", fontsize=9)
     if zero:
         ax.axhline(0, color="black", linewidth=1, zorder=3)
     ax.set_ylim(*ylim)
     ax.legend(loc="upper right", fontsize=11)
-    style.save(fig, out, name)
+    fig.tight_layout()
+    style.save(fig, out, name, caption=caption)
 
 
 def contribution_values(s):

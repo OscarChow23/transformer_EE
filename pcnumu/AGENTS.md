@@ -38,6 +38,11 @@ style.save(fig, out_dir, "name", caption="...")
   missing, add it to `style.py` and say so.
 - No figure titles or text boxes on the plot. Axis titles with units, a legend, at most one short
   in-frame tag (horn, sample, population). Explanations go in the caption (`style.save(..., caption=)`).
+- **Model-comparison bar plots (resolution, bias, ellipse, feed-down, migration):** ALWAYS put
+  **Model on the x-axis** and the **metric on the y-axis**, using vertical grouped (or stacked, for
+  feed-down) bars coloured by energy window (`style.BARS`) with 2-decimal numeric value labels on
+  every bar (`pcnumu/eval/compare.py`: `grouped()` / `contribution_block_figure()`). **Never** draw
+  horizontal bar charts (`barh`) with models on the y-axis.
 - Captions say what is plotted (x, y, normalisation, binning), which events (horn, sample, split, N),
   which models (run IDs), how uncertainties were computed, and the one claim the plot supports.
   Statistical error bars on test events do not include training-seed variation: say so.
