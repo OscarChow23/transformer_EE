@@ -39,6 +39,23 @@ class Rates(unittest.TestCase):
                 np.testing.assert_allclose(r, want[name], rtol=1e-9, atol=0, err_msg=f"{horn} {name}")
                 smp.check_rates(n, r, cfg)
 
+    def test_s23_merged(self):
+        cfg = dict(TRIALS["B2n"], edges={"23": 8, "1": 5}, merge_samples=[[2, 3]])
+        n = frozen("fhc")
+        r = smp.rate_table(n, cfg)
+        smp.check_rates(n, r, cfg)
+        np.testing.assert_array_equal(r[1], r[2])
+        np.testing.assert_allclose((r * n).sum(1) / (2 * n.sum()), [.50685, .06971, .42345], atol=.00001)
+        self.assertAlmostEqual(r.max(), 34.302, places=3)
+        n[1, 18] = 0
+        r = smp.rate_table(n, cfg)
+        smp.check_rates(n, r, cfg)
+        self.assertEqual(r[1, 18], 0.)
+        self.assertGreater(r[2, 18], 0.)
+        for bad in (dict(cfg, merge_samples=[[1, 2]]), dict(cfg, edges=EDGES)):
+            with self.assertRaises(ValueError):
+                smp.rate_table(n, bad)
+
     def test_integer_counts_string_labels(self):
         n = frozen("fhc")
         for cfg in TRIALS.values():

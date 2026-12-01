@@ -82,6 +82,10 @@ def get_train_valid_test_dataloader(config: dict):  # pylint: disable=R0914
     """
 
     dataframe_type = config.get("dataframe_type", "pandas")
+    if "target_cap" in config:
+        from transformer_ee.dataloader.target_cap import validate_target_cap
+
+        validate_target_cap(config)
     train_sampler = None  # set for "sampler" configs; otherwise the loader shuffles as before
     if config.get("subsample") and not config.get("split_column"):  # never ignore a requested subsample silently
         raise ValueError("subsample requires split_column (polars)")
@@ -165,6 +169,9 @@ def get_train_valid_test_dataloader(config: dict):  # pylint: disable=R0914
             test_df,
             weighter=train_set.weighter,
         )
+        if "target_cap" in config:
+            train_set.set_target_cap(config["target_cap"])
+            valid_set.set_target_cap(config["target_cap"])
         if config.get("sampler"):
             # Before any item is read (the cache stores the weight). Valid and test keep the train-fitted weighter.
             import polars as pl  # pylint: disable=C0415

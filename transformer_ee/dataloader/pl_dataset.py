@@ -1,11 +1,13 @@
 import io
 import lzma
 
+import numpy as np
 import polars as pl
 import torch
 import torch.nn.functional as F
 from torch.utils.data import Dataset
 
+from transformer_ee.dataloader.target_cap import capped_energy
 from transformer_ee.utils.weights import create_weighter
 
 
@@ -155,7 +157,20 @@ class Normalized_Polars_Dataset_with_cache(Polars_Dataset): # pylint: disable=C0
         self.cached = {}
         self.stat = {}
         self.normalized = False
+        self.capped_targets = None
         self.matched_weights = None  # sampler validation: per-row weight returned before the weighter's
+
+    def set_target_cap(self, cap):
+        # Materialise labels once, after dropped rows and before workers/cache. Weights and
+        # sample selection still read original truth from self.df.
+        columns = []
+        for name in self.targetname:
+            values = self.df[name].to_numpy()
+            if name in ("trueE", "trueLepE"):
+                values = capped_energy(values, cap)
+            columns.append(values)
+        self.capped_targets = torch.from_numpy(np.column_stack(columns).astype(np.float32))
+        self.cached.clear()
 
     def statistic(self):
         """
@@ -242,7 +257,10 @@ class Normalized_Polars_Dataset_with_cache(Polars_Dataset): # pylint: disable=C0
         _target = 0.0
         _weight = 1.0
         if not self.eval:
-            _target = torch.Tensor([self.df[index, t] for t in self.targetname])
+            if self.capped_targets is None:
+                _target = torch.Tensor([self.df[index, t] for t in self.targetname])
+            else:
+                _target = self.capped_targets[index]
             _y0 = self.df[index, self.targetname[0]]
             _weight = torch.Tensor(
                 [self.weighter.getweight(_y0, self.df[index, "sample"])

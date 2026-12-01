@@ -149,6 +149,32 @@ class SamplerLoader(unittest.TestCase):
         np.testing.assert_array_equal(w[:, 0].numpy(), self.want_matched)
         np.testing.assert_allclose(w[:, 1].numpy(), self.want_r08, rtol=1e-6)
 
+    def test_target_caps_leave_truth_and_sampler_weights_unchanged(self):
+        for cap in ({"mode": "step", "threshold": 5., "value": 6.}, {"mode": "clamp", "max": 6.}):
+            tr, va, te, _ = get_train_valid_test_dataloader(dict(self.cfg, target_cap=cap))
+            self.assertTrue(torch.equal(tr.sampler.rates, self.train.sampler.rates))
+            np.testing.assert_array_equal(va.dataset.matched_weights, self.valid.dataset.matched_weights)
+            for orig, new in ((self.train, tr), (self.valid, va), (self.test, te)):
+                ds = new.dataset
+                self.assertTrue(ds.df.equals(orig.dataset.df))
+                truth = ds.df.select(self.cfg["target"]).to_numpy()
+                indices = np.flatnonzero(truth[:, 0] > 5)[:10]
+                self.assertGreater(len(indices), 0)
+                for i in indices:
+                    item = ds[int(i)]
+                    self.assertEqual(len(item), 5)
+                    y = truth[i]
+                    if new is not te:
+                        y = np.where(y > 5., 6., y) if cap["mode"] == "step" else np.minimum(y, 6.)
+                    np.testing.assert_array_equal(item[3].numpy(), y.astype(np.float32))
+                    self.assertTrue(torch.equal(item[4], orig.dataset[int(i)][4]))
+        from transformer_ee.dataloader.target_cap import capped_energy
+        y = np.array([4.9, 5., np.nextafter(5., 6.), 5.5, 6., 8.])
+        np.testing.assert_array_equal(capped_energy(y, {"mode": "step", "threshold": 5., "value": 6.}),
+                                      [4.9, 5., 6., 6., 6., 6.])
+        with self.assertRaisesRegex(ValueError, "polars"):
+            get_train_valid_test_dataloader(dict(self.cfg, dataframe_type="pandas", target_cap=cap))
+
     def test_test_set_and_repeated_index(self):
         w = next(iter(self.test))[4]
         self.assertEqual(tuple(w.shape), (w.shape[0], 1))

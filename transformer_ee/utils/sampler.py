@@ -40,10 +40,15 @@ def _check_cfg(cfg):
         raise ValueError("sampler: give 'edges' exactly when target is 'edges'")
     if "cap" in cfg and (cfg["method"] != "A" or not 1 <= cfg["cap"] < math.inf):
         raise ValueError("sampler: 'cap' must be finite, at least 1 (else N draws are out of reach), and only with A")
+    samples = SAMPLES
+    if "merge_samples" in cfg:
+        if cfg["merge_samples"] != [[2, 3]] or cfg["target"] != "edges":
+            raise ValueError("sampler: merge_samples supports [[2, 3]] with an edges target")
+        samples = (1, 23)
     if cfg["target"] == "edges":
         edges = {int(k): float(v) for k, v in cfg["edges"].items()}  # JSON keys are strings
-        if set(edges) != set(SAMPLES):
-            raise ValueError(f"sampler edges must give samples {SAMPLES}, got {cfg['edges']}")
+        if set(edges) != set(samples):
+            raise ValueError(f"sampler edges must give samples {samples}, got {cfg['edges']}")
         return edges
     return None
 
@@ -65,25 +70,33 @@ def _solve(f, total):
     return 0.5 * (lo + hi)
 
 
+def _edge_counts(n, edges):
+    """Counts in edge order: either S1/S2/S3 or S1/(S2+S3)."""
+    return np.stack((n[0], n[1] + n[2])) if 23 in edges else n
+
+
 def target_rates(n, cfg):
     """Rate of the underlying target (before B2n or cap), total N."""
     n = np.asarray(n, dtype=np.float64)
     edges = _check_cfg(cfg)
-    nz = np.where(n > 0, n, 1)
     if cfg["target"] == "flat8":
         npop = (n > 0).sum(0)
         p = np.where(n > 0, WIDTH / WIDTH[npop > 0].sum() / np.maximum(npop, 1), 0.0)  # cell probability
-        return np.where(n > 0, n.sum() * p / nz, 0.0)
-    r = np.zeros_like(n)
-    for i, k in enumerate(SAMPLES):
+        return np.where(n > 0, n.sum() * p / np.maximum(n, 1), 0.0)
+    groups = _edge_counts(n, edges)
+    r = np.zeros_like(groups)
+    nz = np.where(groups > 0, groups, 1)
+    for i, k in enumerate(sorted(edges)):
         flat = INNER[CELL_HI[INNER] <= edges[k] + 1e-9]
-        if not flat.size or not (n[i, flat] > 0).all():
+        if not flat.size or not (groups[i, flat] > 0).all():
             raise ValueError(f"sampler: S{k} has an empty cell below its edge {edges[k]} GeV")
-        r[i, flat] = WIDTH[flat] / n[i, flat]  # one draw per GeV, scaled below
+        r[i, flat] = WIDTH[flat] / groups[i, flat]  # one draw per GeV, scaled below
         r[i, :flat[0]] = r[i, flat[0]]
         r[i, flat[-1] + 1:] = r[i, flat[-1]]
         for c in (0, NC - 1):
             r[i, c] = min(r[i, c], WIDTH[c] / nz[i, c])
+    if 23 in edges:
+        r = r[[0, 1, 1]]
     r[n == 0] = 0.0
     return r * n.sum() / (r * n).sum()
 
@@ -109,7 +122,6 @@ def check_rates(n, r, cfg, tol=1e-6):
     bad = []
     if not close((rt * n).sum(), N):
         bad.append("target total is not N")
-    lvl = rt * n / WIDTH  # target draws per GeV
     if cfg["target"] == "flat8":
         npop = occ.sum(0)
         want = np.where(occ, N * WIDTH / WIDTH[npop > 0].sum() / np.maximum(npop, 1), 0.0)
@@ -117,18 +129,26 @@ def check_rates(n, r, cfg, tol=1e-6):
             bad.append("flat8: a cell's draws differ from its width-and-occupancy share")
     else:
         edges = _check_cfg(cfg)
-        flats = [INNER[CELL_HI[INNER] <= edges[k] + 1e-9] for k in SAMPLES]
+        groups = _edge_counts(n, edges)
+        group_rt = rt
+        if 23 in edges:
+            shared = occ[1] & occ[2]
+            if not close(r[1, shared], r[2, shared]):
+                bad.append("edges: pooled S2 and S3 must have the same occupied-cell rate")
+            group_rt = np.stack((rt[0], np.where(occ[1], rt[1], rt[2])))
+        lvl = group_rt * groups / WIDTH
+        flats = [INNER[CELL_HI[INNER] <= edges[k] + 1e-9] for k in sorted(edges)]
         level = lvl[0, flats[0][0]]
-        for i, k in enumerate(SAMPLES):
+        for i, k in enumerate(sorted(edges)):
             f = flats[i]
             if not close(lvl[i, f], level):
                 bad.append(f"edges: S{k} is not flat at the common level inside its range")
             held = np.arange(f[-1] + 1, NC - 1)
-            held = held[n[i, held] > 0]  # an empty cell above the edge correctly has rate 0
-            if not close(rt[i, held], rt[i, f[-1]]):
+            held = held[groups[i, held] > 0]  # an empty cell above the edge correctly has rate 0
+            if not close(group_rt[i, held], group_rt[i, f[-1]]):
                 bad.append(f"edges: S{k} rate is not held from its edge to 8 GeV")
             for c, near in ((0, f[0]), (NC - 1, f[-1])):
-                if n[i, c] > 0 and not close(rt[i, c], min(rt[i, near], level * WIDTH[c] / n[i, c])):
+                if groups[i, c] > 0 and not close(group_rt[i, c], min(group_rt[i, near], level * WIDTH[c] / groups[i, c])):
                     bad.append(f"edges: S{k} tail cell {c} is not capped as defined")
     if (r[~occ] != 0).any() or (r < 0).any():
         bad.append("rates must be 0 in empty cells and never negative")
