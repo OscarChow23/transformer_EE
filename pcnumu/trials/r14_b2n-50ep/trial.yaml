@@ -1,0 +1,16 @@
+# 1 Dec 2026: 50-epoch B2n reference run for r14 — r12_b2n-lin-P6.25-a0.5 (leaderboard leader) run for 50 B2n epochs
+# (100N total draws = 8 cosine cycles) instead of 25, every checkpoint kept; nothing else changed. Gives a matched-length
+# B2n control for the r14 S2+S3-merged and energy-cap ablations (and matches r13_s1none-100ep's 100N draw budget).
+trial: r14_b2n-50ep
+status: planned
+baseline: r12_b2n-lin-P6.25-a0.5
+hypothesis: >-
+  Matched 50-epoch B2n reference (100N draws, P=6.25, a=0.5): extending r12_b2n-lin-P6.25-a0.5 from 25 to 50 B2n epochs
+  establishes the baseline at matched training length for r14 merged-sample and energy-cap comparisons, selected on
+  unweighted natural validation (unweighted_smoothed_w7).
+horns: [fhc]
+overrides:
+  model.epochs: 50
+resources:
+  mem: 80G
+  time: "16:00:00"  # r11 B2n (job 153) took 5 h 44 min for 25 epochs; 50 epochs ~11.5 h
