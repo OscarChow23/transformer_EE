@@ -28,7 +28,14 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 sys.path.insert(0, REPO)
 from pcnumu.core import data, epochs, report  # noqa: E402
 
-OBJECTIVE = {"smoothed": "checkpoint_5epoch_mean", "raw": "checkpoint", "replay_r08": "weight_block"}
+OBJECTIVE = {
+    "smoothed": "checkpoint_5epoch_mean",
+    "raw": "checkpoint",
+    "replay_r08": "weight_block",
+    "unweighted_smoothed": "unweighted_5epoch_mean",
+    "unweighted_trough": "unweighted_5epoch_mean_trough7",
+}
+DEFAULT_RULES = ("smoothed", "raw", "replay_r08")
 
 
 def infer(cfg, jobs):
@@ -67,7 +74,10 @@ def main():
     ap.add_argument("run_dir")
     ap.add_argument("--out-dir")
     ap.add_argument("--reinfer-raw", action="store_true")
+    ap.add_argument("--rules", nargs="+", choices=list(OBJECTIVE) + ["all"], default=list(DEFAULT_RULES),
+                    help="selection rules to score (default: smoothed raw replay_r08; use 'all' to include natural rules)")
     a = ap.parse_args()
+    selected_rules = list(OBJECTIVE) if "all" in a.rules else list(dict.fromkeys(a.rules))
     run_dir = os.path.abspath(a.run_dir)
     out = os.path.abspath(a.out_dir or os.path.join(run_dir, "picks"))
     if os.path.exists(out):
@@ -108,9 +118,14 @@ def main():
     _, _, pred, ref_fp = data.load_test_predictions(cfg, model_dir)
     if not all(np.isfinite(v).all() for v in pred.values()):
         sys.exit("non-finite predictions in result.csv")
-    rules = {r: p[r] for r in OBJECTIVE if p[r] is not None}
-    skipped = {r: "insufficient epochs" if r == "smoothed" else "skipped for smoke"
-               for r in OBJECTIVE if p[r] is None}
+    rules = {r: p[r] for r in selected_rules if p[r] is not None}
+    skip_reason = {
+        "smoothed": "insufficient epochs",
+        "unweighted_smoothed": "insufficient epochs",
+        "unweighted_trough": "no trough after 7-epoch rise (still falling or too short)",
+        "replay_r08": "skipped for smoke",
+    }
+    skipped = {r: skip_reason.get(r, "not available") for r in selected_rules if p[r] is None}
 
     # 3. one inference per distinct epoch (raw reuses result.csv), then one picked folder and scorecard per rule
     os.makedirs(out)
@@ -130,13 +145,19 @@ def main():
             if not diff < 1e-5:
                 sys.exit("re-inference does not reproduce result.csv")
     summary = {"run_dir": run_dir, "model_dir": model_dir, "epochs": n_ep,
-               "replay_stop_epoch": p["replay_stop_epoch"], "skipped": skipped, "picks": {},
+               "replay_stop_epoch": p["replay_stop_epoch"],
+               "unweighted_trough_trigger": p["unweighted_trough_trigger"],
+               "skipped": skipped, "picks": {},
                "test_fingerprint": ref_fp, "code": data.code_version(),
                "code_hashes": data.code_hashes(os.path.abspath(__file__)),
                "inputs": {n: data.sha256_file(os.path.join(model_dir, n)) for n in
                           ("result.csv", "input.json", "checkpoint_metadata.json")},
                "command": " ".join([sys.executable] + sys.argv)}
-    value = {"smoothed": p["smoothed_value"]}
+    value = {
+        "smoothed": p["smoothed_value"],
+        "unweighted_smoothed": p["unweighted_smoothed_value"],
+        "unweighted_trough": p["unweighted_trough_value"],
+    }
     for rule, e in rules.items():
         pdir, sdir = os.path.join(out, f"picked_{rule}"), os.path.join(out, f"scorecard_{rule}")
         os.makedirs(pdir)
@@ -150,7 +171,8 @@ def main():
         obj = value.get(rule, row[2] if rule == "replay_r08" else row[1])
         pick_meta = dict(meta, best_model={"epoch": e, "validation_loss": row[1], "filename": name},
                          pick={"rule": rule, "objective": OBJECTIVE[rule], "objective_value": obj,
-                               "replay_stop_epoch": p["replay_stop_epoch"] if rule == "replay_r08" else None})
+                               "replay_stop_epoch": p["replay_stop_epoch"] if rule == "replay_r08" else None,
+                               "trough_trigger_epoch": p["unweighted_trough_trigger"] if rule == "unweighted_trough" else None})
         report.write_json(os.path.join(pdir, "checkpoint_metadata.json"), pick_meta)
         subprocess.run([sys.executable, "-I", os.path.join(REPO, "pcnumu/eval/scorecard.py"), run_dir,
                         "--model-dir", pdir, "--out-dir", sdir], check=True)
