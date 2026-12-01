@@ -33,6 +33,7 @@ OBJECTIVE = {
     "raw": "checkpoint",
     "replay_r08": "weight_block",
     "unweighted_smoothed": "unweighted_5epoch_mean",
+    "unweighted_smoothed_w7": "unweighted_7epoch_mean",
     "unweighted_trough": "unweighted_5epoch_mean_trough7",
 }
 DEFAULT_RULES = ("smoothed", "raw", "replay_r08")
@@ -122,6 +123,7 @@ def main():
     skip_reason = {
         "smoothed": "insufficient epochs",
         "unweighted_smoothed": "insufficient epochs",
+        "unweighted_smoothed_w7": "insufficient epochs",
         "unweighted_trough": "no trough after 7-epoch rise (still falling or too short)",
         "replay_r08": "skipped for smoke",
     }
@@ -156,6 +158,7 @@ def main():
     value = {
         "smoothed": p["smoothed_value"],
         "unweighted_smoothed": p["unweighted_smoothed_value"],
+        "unweighted_smoothed_w7": p["unweighted_smoothed_w7_value"],
         "unweighted_trough": p["unweighted_trough_value"],
     }
     for rule, e in rules.items():
@@ -173,6 +176,10 @@ def main():
                          pick={"rule": rule, "objective": OBJECTIVE[rule], "objective_value": obj,
                                "replay_stop_epoch": p["replay_stop_epoch"] if rule == "replay_r08" else None,
                                "trough_trigger_epoch": p["unweighted_trough_trigger"] if rule == "unweighted_trough" else None})
+        window_info = {}
+        if rule == "unweighted_smoothed_w7":
+            window_info = {"window": 7, "last_eligible_centre": e == n_ep - 4}
+            pick_meta["pick"].update(window_info)
         report.write_json(os.path.join(pdir, "checkpoint_metadata.json"), pick_meta)
         subprocess.run([sys.executable, "-I", os.path.join(REPO, "pcnumu/eval/scorecard.py"), run_dir,
                         "--model-dir", pdir, "--out-dir", sdir], check=True)
@@ -181,7 +188,7 @@ def main():
             sys.exit(f"{rule}: test-set fingerprint {fp[:12]} differs from the run's {ref_fp[:12]}")
         summary["picks"][rule] = {"epoch": e, "objective": OBJECTIVE[rule], "objective_value": obj,
                                   "checkpoint_loss": row[1], "weight_block_loss": row[2], "unweighted_loss": row[3],
-                                  "scorecard": sdir}
+                                  "scorecard": sdir, **window_info}
     report.write_json(os.path.join(out, "picks.json"), summary, sidecar=True)
     print(json.dumps({r: v["epoch"] for r, v in summary["picks"].items()}), "skipped:", skipped)
 

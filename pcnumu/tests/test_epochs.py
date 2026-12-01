@@ -34,6 +34,14 @@ class Picks(unittest.TestCase):
         self.assertEqual(p["replay_stop_epoch"], 10)
         self.assertEqual(p["replay_r08"], 6)  # first of the tied lowest values (0.5990 at 6 and 9) up to the stop
 
+    def test_natural_seven_epoch_rule(self):
+        rows = [(e, 1., 1., 50. - e) for e in range(50)]
+        p = self.picks(rows, 50)
+        self.assertEqual((p["unweighted_smoothed_w7"], p["unweighted_smoothed_w7_value"]), (46, 4.))
+        self.assertEqual(p["unweighted_smoothed"], 47)
+        self.assertIsNone(self.picks(rows[:6], 6)["unweighted_smoothed_w7"])
+        self.assertEqual(self.picks(self.rows(), 15)["unweighted_smoothed_w7"], 3)  # earliest tie
+
     def test_replay_matches_trainer_rule(self):
         def trainer(loss):  # the real MVtrainer._should_early_stop, called after each epoch as train_LCL does
             t = MVtrainer.__new__(MVtrainer)
