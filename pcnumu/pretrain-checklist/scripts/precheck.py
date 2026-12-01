@@ -32,8 +32,8 @@ RUNS_DIRS = ["/data/nova/chow/pcnumu-runs",              # loop run folders
              "/data/nova/chow/transformerEE/runs"]       # frozen r01-r05 (read-only)
 OLD_CONFIG_DIR = "/data/nova/chow/transformerEE/configs"  # frozen r05 configs, for name clashes
 GIT = "/data/chow/tools/git-env/bin/git"
-# simulate() mirrors train_wide.main() of this file version (pcnumu-loop, upstream c327032).
-VERIFIED_TRAIN_WIDE_SHA256 = "564b7c8fc9295f8a8db007c5f126e64a75d93340099834d0624bb6e36b1d189e"
+# simulate() mirrors train_wide.main() of this file version (pcnumu-loop c89d130; seeding happens after config merging).
+VERIFIED_TRAIN_WIDE_SHA256 = "73281ffcad80487aaa8eef0e5092839ebf9c31188c601cb858c872b9622ca26a"
 ID_COLS = ["run", "subrun", "cycle", "evt", "subevt"]
 NONFINITE = {"nan", "-nan", "inf", "-inf", "+inf", "infinity", "-infinity"}
 REQUIRED = ["data_path", "save_path", "model_phys_name", "vector", "scalar", "target",
@@ -400,6 +400,15 @@ def scan_data(cfg, rep, tmpdir, max_rows, overlap_files):
                        f"features {len(vec)} vector + {len(sca)} scalar; targets {tgt}.")
 
     vec_in_file = [c for c in header if c.startswith("png.")]
+    cap = cfg.get("target_cap")
+    if "target_cap" in cfg:
+        try:
+            from transformer_ee.dataloader.target_cap import capped_energy, validate_target_cap
+            validate_target_cap(cfg)
+        except (ImportError, ValueError) as exc:
+            rep.add("FAIL", "Targets & weights", str(exc))
+            return
+    cap_values = {t: [] for t in ("trueE", "trueLepE")} if cap else {}
     csv_path, tmp = materialize(path, tmpdir, max_rows)
     try:
         # all columns as strings (infer_schema_length=0); null/NaN semantics match the loader's read
@@ -450,6 +459,10 @@ def scan_data(cfg, rep, tmpdir, max_rows, overlap_files):
                 keys.extend(df.select(ID_COLS).iter_rows())
             for t in tgt:
                 tvals[t].append(df[t].cast(pl.Float64, strict=False).to_numpy())
+            if cap:
+                supervision = df.filter(pl.col(sc).is_in(["train", "valid"])) if sc and sc in header else df
+                for t in cap_values:
+                    cap_values[t].append(supervision[t].cast(pl.Float64).to_numpy())
             if sc and sc in header and "sample" in header:  # the rows the loader fits its weighter on
                 tr = df.filter(pl.col(sc) == "train")
                 train_fit.append((tr[tgt[0]].cast(pl.Float64, strict=False).to_numpy(), tr["sample"].to_numpy()))
@@ -524,6 +537,17 @@ def scan_data(cfg, rep, tmpdir, max_rows, overlap_files):
             rep.add("FAIL" if bad else "INFO", "Targets & weights", f"`{t}` quantiles [0,1,50,99,100]%: {q}; non-finite {bad}.")
             if nonpos and any("percentage" in n for n in dget(cfg, "loss.kwargs.base_loss_names", [])):
                 rep.add("FAIL", "Targets & weights", f"`{t}` has {nonpos} values ≤ 0 with a percentage loss → inf/huge loss.")
+        for name, batches in cap_values.items():
+            if not batches:
+                continue
+            raw = np.concatenate(batches)
+            if raw.size:
+                capped = capped_energy(raw, cap)
+                cuts = [0, .01, .5, .99, 1]
+                population = "train + valid" if cfg.get("split_column") else "all rows before random split"
+                rep.add("INFO", "Targets & weights", f"{name}, {population}, quantiles [0,1,50,99,100]%: "
+                        f"raw {np.quantile(raw, cuts).round(3).tolist()}, "
+                        f"capped {np.quantile(capped, cuts).round(3).tolist()}; test labels always use raw truth.")
         wname = cfg.get("weight", {}).get("name")
         if wname == "FlatSpectraWeights" and tvals[tgt[0]]:
             check_weights(cfg, np.concatenate(tvals[tgt[0]]), rep)
@@ -674,6 +698,14 @@ def check_sampler(cfg, train_fit, valid_fit, rep, full_scan):
                        f"S1/S2/S3 draw shares {shares}; matched validation effective size {ess:.1%} of {wv.size} rows.")
     rep.facts["sampler"] = {"config": sc, "train_rows": int(n.sum()), "max_rate": float(r[i, c]),
                             "draw_shares": (draws.sum(1) / draws.sum()).tolist(), "valid_ess_frac": float(ess)}
+    if sc.get("merge_samples") == [[2, 3]]:
+        pooled_counts = n[1:].sum(axis=0)
+        pooled_draws = draws[1:].sum(axis=0)
+        mask = (smp.CELL_LO >= 5) & (smp.CELL_LO < 8)
+        pooled_rate = float(pooled_draws[mask].sum() / pooled_counts[mask].sum())
+        rep.add("INFO", S, f"S2+S3 fitted together; pooled 5–8 GeV mean rate {pooled_rate:.2f} "
+                           "expected draws per training event per epoch.")
+        rep.facts["sampler"]["pooled_5to8_rate"] = pooled_rate
     frozen = FROZEN_COUNTS.get(cfg["data_path"])
     if full_scan and frozen:  # same file, same loader row drop: the cell counts must be identical
         for split, got in (("train", n), ("valid", nv)):  # train fixes the rates, valid the matched exposure
@@ -853,7 +885,7 @@ def main():
     p.add_argument("--sbatch", required=True)
     p.add_argument("--config", help="JSON you intend to use; checked against the sbatch --base-config")
     p.add_argument("--reference", help="reference config or a run's model_*/input.json to diff against")
-    p.add_argument("--code-dir", default=CODE_DIR)
+    p.add_argument("--code-dir", help="training checkout (defaults to the sbatch CODE_DIR)")
     p.add_argument("--max-rows", type=int, default=None, help="scan only the first N rows (quick look)")
     p.add_argument("--overlap-with", action="append", default=[], help="other CSV(.xz) to check event overlap")
     p.add_argument("--tmpdir", default=os.environ.get("TMPDIR", "/tmp"))
@@ -862,8 +894,9 @@ def main():
     a = p.parse_args()
 
     rep = Report()
-    rep.facts["code_dir"] = a.code_dir
     directives, env, script, argv = parse_sbatch(a.sbatch)
+    a.code_dir = a.code_dir or env.get("CODE_DIR", CODE_DIR)
+    rep.facts["code_dir"] = a.code_dir
     if argv is None:
         rep.add("FAIL", "Launch command", "no `python ... train_wide.py` command found in the sbatch.")
         print(rep.markdown())

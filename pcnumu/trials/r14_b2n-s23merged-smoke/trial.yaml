@@ -1,0 +1,15 @@
+trial: r14_b2n-s23merged-smoke
+status: planned
+baseline: r14_b2n-s23merged
+hypothesis: >-
+  Exercise this trial end to end on the smoke file, including uncapped test inference.
+horns: [fhc]
+overrides:
+  model.epochs: 2
+horn_overrides:
+  fhc:
+    data_path: /data/nova/chow/transformerEE/datasets/mprod6_1/training_v3/derived/dataset_transformer_ee_fd_fhc_nonswap_training_v3_split_v3features_smoke.csv
+resources:
+  partition: test
+  mem: 32G
+  time: "01:00:00"
