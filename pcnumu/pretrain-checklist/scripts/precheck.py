@@ -697,8 +697,13 @@ def check_sampler(cfg, train_fit, valid_fit, rep, full_scan):
     sys.path.insert(0, rep.facts["code_dir"])
     from transformer_ee.utils import sampler as smp  # pylint: disable=C0415
     sc = cfg["sampler"]
-    rep.add("INFO", S, f"`sampler` {sc}: training weights are all 1; the `weight` block above weights validation only "
-                       "(logged as the r08-weighted diagnostic); the checkpoint uses matched validation weights.")
+    if "hybrid_beta" in sc:
+        rep.add("INFO", S, f"`sampler` {sc}: hybrid mode (beta={sc['hybrid_beta']}); training uses residual "
+                           "TableWeights so E[draws] * w_draw matches full B2n; the `weight` block above weights "
+                           "validation only (r08-weighted diagnostic); checkpoint uses matched validation on r_full.")
+    else:
+        rep.add("INFO", S, f"`sampler` {sc}: training weights are all 1; the `weight` block above weights validation only "
+                           "(logged as the r08-weighted diagnostic); the checkpoint uses matched validation weights.")
     if dget(cfg, "early_stopping.enabled", False):
         rep.add("FAIL", S, "early stopping is on; sampler trials run their full epoch count (plan section 3).")
     if dget(cfg, "checkpointing.keep_last_n_epoch_checkpoints", 0) < dget(cfg, "model.epochs", 0):
@@ -712,18 +717,30 @@ def check_sampler(cfg, train_fit, valid_fit, rep, full_scan):
         n, nv = smp.cell_counts(y, s), smp.cell_counts(yv, sv)
         r = smp.fit_rates(y, s, sc)  # raises unless every rate invariant holds
         wv = smp.matched_weights(r, yv, sv)  # raises, as the loader would, if no validation row has a positive rate
+        if "hybrid_beta" in sc:
+            r_train, w_train = smp.hybrid_draw_and_weight_tables(r, n, float(sc["hybrid_beta"]))
+        else:
+            r_train, w_train = r, None
     except ValueError as e:
         rep.add("FAIL", S, str(e))
         return
     ess = wv.astype(np.float64).sum() ** 2 / (wv.astype(np.float64) ** 2).sum() / wv.size
-    draws = r * n
-    i, c = np.unravel_index(np.argmax(np.where(n > 0, r, 0)), r.shape)
+    draws = r_train * n
+    i, c = np.unravel_index(np.argmax(np.where(n > 0, r_train, 0)), r_train.shape)
     shares = "/".join(f"{x:.1%}" for x in draws.sum(1) / draws.sum())
+    w_note = ""
+    if w_train is not None:
+        occ = n > 0
+        w_note = f"; hybrid loss weights [{w_train[occ].min():.3f}, {w_train[occ].max():.3f}] (E_draw[w]=1)"
     rep.add("INFO", S, f"{int(n.sum())} train rows, {draws.sum():.0f} expected draws per epoch; most expected draws of "
-                       f"one event per epoch {r[i, c]:.1f} (S{i + 1}, {smp.CELL_LO[c]:g}-{smp.CELL_HI[c]:g} GeV); "
-                       f"S1/S2/S3 draw shares {shares}; matched validation effective size {ess:.1%} of {wv.size} rows.")
-    rep.facts["sampler"] = {"config": sc, "train_rows": int(n.sum()), "max_rate": float(r[i, c]),
+                       f"one event per epoch {r_train[i, c]:.1f} (S{i + 1}, {smp.CELL_LO[c]:g}-{smp.CELL_HI[c]:g} GeV); "
+                       f"S1/S2/S3 draw shares {shares}{w_note}; matched validation effective size {ess:.1%} of {wv.size} rows.")
+    rep.facts["sampler"] = {"config": sc, "train_rows": int(n.sum()), "expected_draws": float(draws.sum()),
+                            "max_rate": float(r_train[i, c]),
                             "draw_shares": (draws.sum(1) / draws.sum()).tolist(), "valid_ess_frac": float(ess)}
+    if w_train is not None:
+        occ = n > 0
+        rep.facts["sampler"]["hybrid_weight_range"] = [float(w_train[occ].min()), float(w_train[occ].max())]
     if sc.get("merge_samples") == [[2, 3]]:
         pooled_counts = n[1:].sum(axis=0)
         pooled_draws = draws[1:].sum(axis=0)

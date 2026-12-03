@@ -231,6 +231,10 @@ class TableWeights:
     def getweight(self, x, sample):
         xa = np.atleast_1d(np.asarray(x, dtype=np.float64))
         sa = np.atleast_1d(np.asarray(sample))
+        if xa.ndim != 1 or sa.ndim != 1 or sa.size != xa.size:
+            raise ValueError(f"TableWeights expects matching 1D arrays, got shapes {xa.shape} and {sa.shape}")
+        if not np.isfinite(xa).all() or (xa < 0).any():
+            raise ValueError("TableWeights requires finite, non-negative trueE values")
         from transformer_ee.utils import sampler
 
         w = sampler.rates_of(self.table, xa, sa)

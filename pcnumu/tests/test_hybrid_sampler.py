@@ -32,11 +32,41 @@ class TestHybridSampler(unittest.TestCase):
         np.testing.assert_allclose(r_draw, self.table, rtol=1e-12)
         occ = self.n_cells > 0
         np.testing.assert_allclose(w_draw[occ], 1.0, rtol=1e-12)
-        # Bit-for-bit identical sampler draws
-        s_orig = smp.BalancedSampler(smp.rates_of(self.table, self.y, self.s), "B2n", seed=7)
+        # Bit-for-bit identical to the old hard-coded n-extras B2n logic
+        rates = torch.as_tensor(smp.rates_of(self.table, self.y, self.s), dtype=torch.float64)
+        n = len(rates)
+        g_old = torch.Generator().manual_seed(7)
+        idx_old = torch.cat([torch.arange(n), torch.multinomial(rates - 1, n, True, generator=g_old)])
+        idx_old = idx_old[torch.randperm(len(idx_old), generator=g_old)].numpy().tolist()
+
         s_hyb = smp.BalancedSampler(smp.rates_of(r_draw, self.y, self.s), "B2n", seed=7)
-        self.assertEqual(len(s_orig), len(s_hyb))
-        self.assertEqual(list(iter(s_orig)), list(iter(s_hyb)))
+        self.assertEqual(len(s_hyb), 2 * n)
+        self.assertEqual(list(iter(s_hyb)), idx_old)
+
+    def test_fractional_draw_total_exact_expectation(self):
+        # Two-event B2n table [1, 3] at beta=0.5: R = 1 + sqrt(3) = 2.73205 -> K = 3 (extra = 1).
+        # Exact sampler expectation is q = [1, 2], so w must compensate q (not r_raw = [1, sqrt(3)]).
+        table = np.zeros((3, smp.NC), dtype=np.float64)
+        n_cells = np.zeros((3, smp.NC), dtype=np.float64)
+        table[0, 1], table[0, 2] = 1.0, 3.0
+        n_cells[0, 1], n_cells[0, 2] = 1.0, 1.0
+        q_draw, w_draw = smp.hybrid_draw_and_weight_tables(table, n_cells, 0.5)
+        self.assertAlmostEqual(q_draw[0, 1], 1.0, places=12)
+        self.assertAlmostEqual(q_draw[0, 2], 2.0, places=12)
+        # K / 2N = 3 / 4 = 0.75 -> q * w must equal 0.75 * [1, 3] = [0.75, 2.25] exactly
+        self.assertAlmostEqual(q_draw[0, 1] * w_draw[0, 1], 0.75, places=12)
+        self.assertAlmostEqual(q_draw[0, 2] * w_draw[0, 2], 2.25, places=12)
+        self.assertAlmostEqual((q_draw[0, 1] * w_draw[0, 1] + q_draw[0, 2] * w_draw[0, 2]) / 3.0, 1.0, places=12)
+
+    def test_table_weights_rejects_invalid_inputs(self):
+        _, w_draw = smp.hybrid_draw_and_weight_tables(self.table, self.n_cells, 0.5)
+        tw = TableWeights(w_draw)
+        with self.assertRaises(ValueError):
+            tw.getweight(np.array([[2.0], [3.0]]), np.array([1, 2]))
+        with self.assertRaises(ValueError):
+            tw.getweight(np.array([-1.0]), np.array([1]))
+        with self.assertRaises(ValueError):
+            tw.getweight(np.array([float("nan")]), np.array([1]))
 
     def test_beta_0_reproduces_pure_weights(self):
         r_draw, w_draw = smp.hybrid_draw_and_weight_tables(self.table, self.n_cells, 0.0)

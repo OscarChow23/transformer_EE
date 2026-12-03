@@ -192,10 +192,12 @@ def rates_of(table, y, s):
 
 
 def hybrid_draw_and_weight_tables(table, n, beta):
-    """Split a B2n rate table r_full >= 1 into (r_draw, w_draw) with exponent beta in [0, 1]:
-      r_draw = r_full ** beta   (>= 1 on occupied cells; guaranteed pass + extra draws)
-      w_draw = c * r_full / r_draw,  c = sum(r_draw * n) / sum(r_full * n)
-    so E_draw[w_draw] == 1 and r_draw * w_draw == c * r_full (exact same expected gradient as B2n).
+    """Split a B2n rate table r_full >= 1 into (q_draw, w_draw) with exponent beta in [0, 1]:
+      r_raw  = r_full ** beta   (>= 1 on occupied cells)
+      K      = round(sum(r_raw * n))   (exact integer epoch length used by BalancedSampler)
+      q_draw = 1 + (K - N) * (r_raw - 1) / (sum(r_raw * n) - N)  (exact per-event expected draws)
+      w_draw = (K / sum(r_full * n)) * r_full / q_draw
+    so sum(q_draw * n) == K, E_draw[w_draw] == 1, and q_draw * w_draw == (K / 2N) * r_full exactly.
     """
     n = np.asarray(n, dtype=np.float64)
     table = np.asarray(table, dtype=np.float64)
@@ -204,16 +206,25 @@ def hybrid_draw_and_weight_tables(table, n, beta):
         raise ValueError("hybrid_draw_and_weight_tables: no occupied cells")
     if (table[occ] < 1.0 - 1e-9).any():
         raise ValueError("hybrid_draw_and_weight_tables requires B2n rates >= 1 on occupied cells")
-    r_draw = np.where(occ, np.power(np.where(occ, table, 1.0), float(beta)), 0.0)
-    M = float((r_draw * n).sum())
+    N = float(n.sum())
+    r_raw = np.where(occ, np.power(np.where(occ, table, 1.0), float(beta)), 0.0)
+    R = float((r_raw * n).sum())
+    K = int(round(R))
+    extra = K - int(round(N))
+    if extra > 0 and (R - N) > 0.0:
+        q_draw = np.where(occ, 1.0 + extra * (r_raw - 1.0) / (R - N), 0.0)
+    else:
+        q_draw = np.where(occ, 1.0, 0.0)
     total_full = float((table * n).sum())
-    c = M / total_full
-    w_draw = np.where(occ, c * table / np.where(occ, r_draw, 1.0), 0.0)
-    if not np.isclose(float((r_draw * w_draw * n).sum()) / M, 1.0, rtol=1e-9, atol=0):
+    c = K / total_full
+    w_draw = np.where(occ, c * table / np.where(occ, q_draw, 1.0), 0.0)
+    if not np.isclose(float((q_draw * n).sum()), K, rtol=1e-12, atol=1e-9):
+        raise ValueError("hybrid_draw_and_weight_tables: sum(q_draw * n) != K")
+    if not np.isclose(float((q_draw * w_draw * n).sum()) / K, 1.0, rtol=1e-9, atol=0):
         raise ValueError("hybrid_draw_and_weight_tables: expected per-draw weight != 1")
-    if not np.allclose(r_draw * w_draw, c * table, rtol=1e-9, atol=0):
-        raise ValueError("hybrid_draw_and_weight_tables: r_draw * w_draw != c * r_full")
-    return r_draw, w_draw
+    if not np.allclose(q_draw * w_draw, c * table, rtol=1e-9, atol=0):
+        raise ValueError("hybrid_draw_and_weight_tables: q_draw * w_draw != (K / 2N) * r_full")
+    return q_draw, w_draw
 
 
 class BalancedSampler(torch.utils.data.Sampler):
