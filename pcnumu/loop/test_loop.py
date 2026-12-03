@@ -176,6 +176,21 @@ def test_new_trials_are_grouped():  # option A, 20 Nov 2026
         assert trial_dir(root, "r08_per-sample-flat-seed2") == os.path.join(root, "r08", "r08_per-sample-flat-seed2")
         assert trial_dir(root, "r10_cos-blue-smoke") == os.path.join(root, "smoke", "r10_cos-blue-smoke")
 
+
+def test_r15_resolved_configs():
+    ov6 = ["mean absolute percentage error overflow6"] * 2
+    r1 = loop.resolve("r15_b2n-s23merged-alphaweights")["fhc"]
+    r2 = loop.resolve("r15_b2n-s23merged-alphaweights-overflow6")["fhc"]
+    r3 = loop.resolve("r15_b2n-s23merged-overflow6")["fhc"]
+    assert "sampler" not in r1 and "sampler" not in r2 and "sampler" in r3
+    assert r1["weight"] == {"name": "SamplerMatchedWeights",
+                            "kwargs": {"target": "edges", "edges": {"1": 5, "23": 8}, "method": "B2n", "merge_samples": [[2, 3]]}}
+    assert "per_sample" not in r1["weight"]["kwargs"] and "target_cap" not in r1 and "target_cap" not in r2 and "target_cap" not in r3
+    assert r1["lr_scheduler"] == {"form": "linear", "amplitude": 0.5, "period_epochs": 12.5, "peak_epoch": 6.25}
+    assert r2["loss"]["kwargs"]["base_loss_names"] == ov6 and r3["loss"]["kwargs"]["base_loss_names"] == ov6
+    assert loop.load_spec("r15_b2n-s23merged-alphaweights")["resources"] == {"mem": "80G", "time": "24:00:00"}
+    assert loop.load_spec("r15_b2n-s23merged-overflow6")["resources"] == {"mem": "80G", "time": "16:00:00"}
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

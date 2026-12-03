@@ -1,0 +1,16 @@
+trial: r15_b2n-s23merged-alphaweights-overflow6-smoke
+status: planned
+baseline: r15_b2n-s23merged-alphaweights-overflow6
+hypothesis: >-
+  Exercise r15_b2n-s23merged-alphaweights-overflow6 (SamplerMatchedWeights + overflow6 MAPE on
+  both trueE and trueLepE) end to end on the smoke file for 2 epochs, including uncapped test inference.
+horns: [fhc]
+overrides:
+  model.epochs: 2
+horn_overrides:
+  fhc:
+    data_path: /data/nova/chow/transformerEE/datasets/mprod6_1/training_v3/derived/dataset_transformer_ee_fd_fhc_nonswap_training_v3_split_v3features_smoke.csv
+resources:
+  partition: test
+  mem: 32G
+  time: "01:00:00"

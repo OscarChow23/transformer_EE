@@ -42,6 +42,36 @@ class Picks(unittest.TestCase):
         self.assertIsNone(self.picks(rows[:6], 6)["unweighted_smoothed_w7"])
         self.assertEqual(self.picks(self.rows(), 15)["unweighted_smoothed_w7"], 3)  # earliest tie
 
+    def test_natural_thirteen_epoch_rule(self):
+        # 100-epoch monotonically decreasing: last eligible centre is n_ep - 7 = 93, mean over 87..99 is 7.0
+        rows = [(e, 1., 1., 100. - e) for e in range(100)]
+        p = self.picks(rows, 100)
+        self.assertEqual((p["unweighted_smoothed_w13"], p["unweighted_smoothed_w13_value"]), (93, 7.))
+        # Non-monotonic 20-epoch curve: dip at epoch 2 is outside eligible centres 6..13; verify exact 13-ep mean
+        unw = [0.9, 0.8, 0.05, 0.7, 0.65, 0.60, 0.55, 0.50, 0.45, 0.40,
+               0.35, 0.30, 0.32, 0.34, 0.36, 0.38, 0.42, 0.50, 0.60, 0.70]
+        rows20 = [(e, 1., 1., u) for e, u in enumerate(unw)]
+        p20 = self.picks(rows20, 20)
+        avg13 = {e: sum(unw[e - 6:e + 7]) / 13 for e in range(6, 14)}
+        want_e = min(avg13, key=lambda k: (avg13[k], k))
+        self.assertEqual(p20["unweighted_smoothed_w13"], want_e)
+        self.assertAlmostEqual(p20["unweighted_smoothed_w13_value"], avg13[want_e], places=12)
+        # Too short (< 13 epochs, including 2-epoch smoke) returns (None, None)
+        for n_short in (2, 12):
+            ps = self.picks(rows[:n_short], n_short)
+            self.assertIsNone(ps["unweighted_smoothed_w13"])
+            self.assertIsNone(ps["unweighted_smoothed_w13_value"])
+        # Constant tie: picks earliest eligible centre (6)
+        self.assertEqual(self.picks(self.rows(), 15)["unweighted_smoothed_w13"], 6)
+        # pick_epoch.py OBJECTIVE, SKIP_REASON, and window_info_for wiring
+        from pcnumu.eval import pick_epoch
+        self.assertEqual(pick_epoch.OBJECTIVE["unweighted_smoothed_w13"], "unweighted_13epoch_mean")
+        self.assertEqual(pick_epoch.SKIP_REASON["unweighted_smoothed_w13"], "insufficient epochs")
+        self.assertEqual(pick_epoch.window_info_for("unweighted_smoothed_w13", 93, 100),
+                         {"window": 13, "last_eligible_centre": True})
+        self.assertEqual(pick_epoch.window_info_for("unweighted_smoothed_w13", 92, 100),
+                         {"window": 13, "last_eligible_centre": False})
+
     def test_replay_matches_trainer_rule(self):
         def trainer(loss):  # the real MVtrainer._should_early_stop, called after each epoch as train_LCL does
             t = MVtrainer.__new__(MVtrainer)

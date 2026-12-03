@@ -1,0 +1,17 @@
+# r15 Run 2: 1-sided overflow6 MAPE on BOTH trueE and trueLepE (Oscar Decision #1 & #2)
+# on top of r15_b2n-s23merged-alphaweights. Zero penalty for pred >= 6 when target > 6.
+trial: r15_b2n-s23merged-alphaweights-overflow6
+status: planned
+baseline: r15_b2n-s23merged-alphaweights
+hypothesis: >-
+  Replacing 2-sided MAPE with 1-sided overflow6 MAPE on both trueE and trueLepE (zero penalty
+  for pred >= 6 when target > 6) on s23merged alphaweights tests whether removing the high-energy
+  overshoot penalty preserves feed-down suppression without hurting [1, 6) GeV resolution or bias.
+horns: [fhc]
+overrides:
+  loss.kwargs.base_loss_names:
+    - "mean absolute percentage error overflow6"
+    - "mean absolute percentage error overflow6"
+resources:
+  mem: 80G
+  time: "24:00:00"

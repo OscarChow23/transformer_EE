@@ -14,8 +14,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 from transformer_ee.dataloader.load import get_train_valid_test_dataloader  # noqa: E402
+from transformer_ee.train.loss import (  # noqa: E402
+    MAPE_loss,
+    MAPE_overflow6_loss,
+    linear_combination_loss,
+    loss_function,
+)
 from transformer_ee.utils import sampler as smp  # noqa: E402
-from test_per_sample_weights import FHC, reference  # noqa: E402
+from transformer_ee.utils.weights import SamplerMatchedWeights  # noqa: E402
+from test_per_sample_weights import FHC, S23_B2N, reference  # noqa: E402
 
 SMOKE = ("/data/nova/chow/transformerEE/datasets/mprod6_1/training_v3/derived/"
          "dataset_transformer_ee_fd_fhc_nonswap_training_v3_split_v3features_smoke.csv")
@@ -180,6 +187,126 @@ class SamplerLoader(unittest.TestCase):
         self.assertEqual(tuple(w.shape), (w.shape[0], 1))
         ds = self.train.dataset
         self.assertTrue(all(torch.equal(a, b) for a, b in zip(ds[5], ds[5])))
+
+
+class SamplerMatchedWeightsLoader(unittest.TestCase):
+    """End-to-end SamplerMatchedWeights through load.py: train/valid/test share the exact train-fitted weighter."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        df = pl.read_csv(SMOKE, infer_schema_length=0).sample(n=6000, seed=20261110)
+        path = Path(cls.tmp.name) / "slice.csv"
+        df.write_csv(path)
+        cfg = json.load(open(R05))
+        cfg.update(
+            data_path=str(path),
+            num_workers=2,
+            batch_size_train=97,
+            batch_size_valid=31,
+            batch_size_test=50,
+            seed=1,
+            weight={"name": "SamplerMatchedWeights", "kwargs": S23_B2N},
+        )
+        cls.cfg = json.loads(json.dumps(cfg))
+        cls.train, cls.valid, cls.test, _ = get_train_valid_test_dataloader(cls.cfg)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def sample_of(self, scalar):
+        names = self.cfg["scalar"]
+        cols = [names.index(f"sample{k}") for k in (1, 2, 3)]
+        return scalar[:, cols].argmax(1).numpy() + 1
+
+    def test_weighter_shared_identity_and_no_sampler(self):
+        wt = self.train.dataset.weighter
+        self.assertIsInstance(wt, SamplerMatchedWeights)
+        self.assertIs(self.valid.dataset.weighter, wt)
+        self.assertIs(self.test.dataset.weighter, wt)
+        self.assertNotIsInstance(self.train.sampler, smp.BalancedSampler)
+
+    def test_train_and_valid_batches_match_weighter(self):
+        wt = self.train.dataset.weighter
+        for loader, max_batches in ((self.train, 5), (self.valid, 6)):
+            n = 0
+            for i, (vec, sca, mask, tgt, w) in enumerate(loader):
+                if i == max_batches:
+                    break
+                self.assertEqual(tuple(w.shape), (tgt.shape[0], 1))
+                self.assertEqual(w.dtype, torch.float32)
+                y = tgt[:, 0].numpy().astype(np.float64)
+                s = self.sample_of(sca)
+                np.testing.assert_allclose(w[:, 0].numpy(), wt.getweight(y, s), rtol=1e-6)
+                n += len(y)
+            self.assertGreater(n, 100)
+
+
+class TestMAPEOverflow6Loss(unittest.TestCase):
+    def test_registered_in_loss_function(self):
+        self.assertIs(loss_function["mean absolute percentage error overflow6"], MAPE_overflow6_loss)
+
+    def test_matches_mape_below_and_at_six(self):
+        target = torch.tensor([0.5, 2.0, 5.0, 6.0], dtype=torch.float32)
+        output = torch.tensor([0.8, 1.5, 5.4, 6.5], dtype=torch.float32)
+        weight = torch.tensor([1.0, 2.5, 0.5, 4.0], dtype=torch.float32)
+        self.assertTrue(torch.allclose(MAPE_overflow6_loss(output, target), MAPE_loss(output, target)))
+        self.assertTrue(torch.allclose(MAPE_overflow6_loss(output, target, weight), MAPE_loss(output, target, weight)))
+
+    def test_above_six_zero_overshoot_and_subgradient_at_boundary(self):
+        target = torch.tensor([7.0, 8.5, 10.0], dtype=torch.float32)
+        output = torch.tensor([7.5, 6.0, 4.5], dtype=torch.float32, requires_grad=True)
+        weight = torch.tensor([2.0, 3.0, 4.0], dtype=torch.float32)
+        loss = MAPE_overflow6_loss(output, target, weight)
+        # Only index 2 (output=4.5 < 6.0) contributes: weight=4.0 * (6.0 - 4.5) / 6.01 / 3
+        expected_loss = 4.0 * (6.0 - 4.5) / (0.01 + 6.0) / 3.0
+        self.assertAlmostEqual(loss.item(), expected_loss, places=6)
+        loss.backward()
+        # Index 0 (output > 6): grad == 0.0; Index 1 (output == 6): subgrad == 0.0; Index 2 (output < 6): -4 / (6.01 * 3)
+        expected_grad = torch.tensor([0.0, 0.0, -4.0 / (6.01 * 3.0)], dtype=torch.float32)
+        self.assertTrue(torch.allclose(output.grad, expected_grad, atol=1e-7))
+
+    def test_batch_size_one_with_squeezed_weight(self):
+        output = torch.tensor([[5.0, 7.0]], dtype=torch.float32, requires_grad=True)
+        target = torch.tensor([[7.0, 8.0]], dtype=torch.float32)
+        weight = torch.tensor([[2.5]], dtype=torch.float32)
+        # Direct call with 0-D squeezed weight
+        direct = MAPE_overflow6_loss(output[:, 0], target[:, 0], torch.squeeze(weight))
+        self.assertAlmostEqual(direct.item(), 2.5 * (6.0 - 5.0) / 6.01, places=6)
+        # Via linear_combination_loss with both targets overflow6
+        both = linear_combination_loss(
+            output,
+            target,
+            weight,
+            coefficients=[0.5, 0.5],
+            base_loss_names=[
+                "mean absolute percentage error overflow6",
+                "mean absolute percentage error overflow6",
+            ],
+        )
+        self.assertAlmostEqual(both.item(), 0.5 * 2.5 * (6.0 - 5.0) / 6.01, places=6)
+        both.backward()
+        self.assertAlmostEqual(output.grad[0, 0].item(), -0.5 * 2.5 / 6.01, places=6)
+        self.assertEqual(output.grad[0, 1].item(), 0.0)
+
+    def test_linear_combination_mixed_overflow6_and_mape(self):
+        output = torch.tensor([[7.5, 7.5], [4.0, 2.0]], dtype=torch.float32)
+        target = torch.tensor([[7.0, 7.0], [3.0, 2.5]], dtype=torch.float32)
+        weight = torch.tensor([[1.0], [2.0]], dtype=torch.float32)
+        mixed = linear_combination_loss(
+            output,
+            target,
+            weight,
+            coefficients=[0.5, 0.5],
+            base_loss_names=[
+                "mean absolute percentage error overflow6",
+                "mean absolute percentage error",
+            ],
+        )
+        want = 0.5 * MAPE_overflow6_loss(output[:, 0], target[:, 0], torch.squeeze(weight)) + \
+               0.5 * MAPE_loss(output[:, 1], target[:, 1], torch.squeeze(weight))
+        self.assertAlmostEqual(mixed.item(), want.item(), places=6)
 
 
 if __name__ == "__main__":

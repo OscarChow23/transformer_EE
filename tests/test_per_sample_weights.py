@@ -11,7 +11,12 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from transformer_ee.utils.weights import PerSampleFlatWeights, create_weighter  # noqa: E402
+from transformer_ee.utils import sampler as smp  # noqa: E402
+from transformer_ee.utils.weights import (  # noqa: E402
+    PerSampleFlatWeights,
+    SamplerMatchedWeights,
+    create_weighter,
+)
 
 FHC = {"1": {"lo": 1.0, "hi": 5.0, "ease": 3.0, "alpha": 0.05},
        "2": {"lo": 1.0, "hi": 5.0, "ease": 3.0, "alpha": 0.02},
@@ -183,6 +188,98 @@ class Behaviour(unittest.TestCase):
             PerSampleFlatWeights(self.y, self.s, {**FHC, "1": {**FHC["1"], "share": 0.5}})
         with self.assertRaises(ValueError):
             PerSampleFlatWeights(self.y, self.s, {k: {**v, "share": 0.0} for k, v in FHC.items()})
+
+
+S23_B2N = {"target": "edges", "edges": {"1": 5, "23": 8}, "method": "B2n", "merge_samples": [[2, 3]]}
+
+
+class TestSamplerMatchedWeights(unittest.TestCase):
+    def setUp(self):
+        self.y, self.s = toy(n=60000, seed=42)
+        self.wt = SamplerMatchedWeights(self.y, self.s, **S23_B2N)
+        self.w = self.wt.getweight(self.y, self.s)
+
+    def test_train_mean_one_and_table_proportional_to_b2n(self):
+        raw_table = smp.fit_rates(self.y, self.s, S23_B2N)
+        raw_rates = smp.rates_of(raw_table, self.y, self.s)
+        self.assertLess(abs(float(np.mean(raw_rates)) - 2.0), 1e-9)
+        self.assertLess(abs(self.wt.train_mean_rate - 2.0), 1e-9)
+        np.testing.assert_allclose(self.wt.table, raw_table / 2.0, rtol=1e-12, atol=0)
+        self.assertAlmostEqual(float(self.w.mean()), 1.0, places=6)
+        self.assertEqual(self.w.dtype, np.float32)
+
+    def test_s2_s3_weight_parity_in_occupied_shared_cells(self):
+        n = smp.cell_counts(self.y, self.s)
+        shared = (n[1] > 0) & (n[2] > 0)
+        self.assertTrue(shared.any())
+        np.testing.assert_allclose(self.wt.table[1, shared], self.wt.table[2, shared], rtol=1e-12, atol=0)
+        # Also verify via getweight() at the midpoint of each shared cell
+        for c in np.flatnonzero(shared):
+            lo = float(smp.CELL_LO[c])
+            hi = float(smp.CELL_HI[c])
+            mid = lo + 0.5 if not np.isfinite(hi) else 0.5 * (lo + hi)
+            self.assertEqual(self.wt.getweight(mid, 2), self.wt.getweight(mid, 3))
+
+    def test_scalar_vs_array_parity_and_dtype(self):
+        sub = np.arange(0, self.y.size, 300)
+        w_sub = self.wt.getweight(self.y[sub], self.s[sub])
+        self.assertEqual(w_sub.dtype, np.float32)
+        np.testing.assert_array_equal(w_sub, self.w[sub])
+        for i in sub[:50]:
+            ws = self.wt.getweight(float(self.y[i]), int(self.s[i]))
+            self.assertIsInstance(ws, float)
+            self.assertEqual(np.float32(ws), self.w[i])
+
+    def test_input_guards(self):
+        with self.assertRaises(ValueError):
+            SamplerMatchedWeights(self.y, None, **S23_B2N)
+        with self.assertRaises(ValueError):
+            self.wt.getweight(np.array([-0.1, 1.5]), np.array([1, 1]))
+        with self.assertRaises(ValueError):
+            self.wt.getweight(-0.01, 1)
+        with self.assertRaises(ValueError):
+            self.wt.getweight(np.array([1.5, np.nan]), np.array([1, 2]))
+        with self.assertRaises(ValueError):
+            self.wt.getweight(np.array([1.5, np.inf]), np.array([1, 2]))
+        with self.assertRaises(ValueError):
+            self.wt.getweight(np.array([1.5, 2.5]), np.array([1]))
+        with self.assertRaises(ValueError):
+            self.wt.getweight(np.array([1.5]), np.array([1, 2]))
+        with self.assertRaises(ValueError):
+            self.wt.getweight(1.5, None)
+        with self.assertRaises(ValueError):
+            self.wt.getweight(np.array([[1.5], [2.5], [3.5]]), np.array([1, 2, 3]))
+        with self.assertRaises(ValueError):
+            self.wt.getweight(np.array([1.5, 2.5, 3.5]), np.array([[1], [2], [3]]))
+        with self.assertRaises(ValueError):
+            SamplerMatchedWeights(np.array([[1.5], [2.5], [3.5]]), np.array([1, 2, 3]), **S23_B2N)
+        with self.assertRaises(ValueError):
+            SamplerMatchedWeights(np.array([-1.0, 2.0]), np.array([1, 1]), **S23_B2N)
+        with self.assertRaises(ValueError):
+            SamplerMatchedWeights(np.array([1.0, np.nan]), np.array([1, 1]), **S23_B2N)
+
+    def test_valid_weights_finite_nonnegative_and_empty_train_cell_zero(self):
+        # Construct a training set with an intentionally empty S1 cell in (5, 5.5) (above S1 edge 5)
+        keep = ~((self.s == 1) & (self.y >= 5.0) & (self.y < 5.5))
+        wt = SamplerMatchedWeights(self.y[keep], self.s[keep], **S23_B2N)
+        self.assertEqual(wt.getweight(5.25, 1), 0.0)
+        yv, sv = toy(n=5000, seed=99)
+        wv = wt.getweight(yv, sv)
+        self.assertEqual(wv.dtype, np.float32)
+        self.assertTrue(np.isfinite(wv).all())
+        self.assertTrue((wv >= 0).all())
+        # Applied without refitting: identical to a fresh fit on train evaluated on (yv, sv)
+        ref = SamplerMatchedWeights(self.y[keep], self.s[keep], **S23_B2N)
+        np.testing.assert_array_equal(wv, ref.getweight(yv, sv))
+
+    def test_create_weighter_registration(self):
+        cfg = {"weight": {"name": "SamplerMatchedWeights", "kwargs": S23_B2N}}
+        wt = create_weighter(cfg, self.y, sample=self.s)
+        self.assertIsInstance(wt, SamplerMatchedWeights)
+        self.assertTrue(wt.needs_sample)
+        np.testing.assert_array_equal(wt.getweight(self.y, self.s), self.w)
+        with self.assertRaises(ValueError):
+            create_weighter(cfg, self.y)
 
 
 if __name__ == "__main__":

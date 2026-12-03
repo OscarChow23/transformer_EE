@@ -157,6 +157,69 @@ class PerSampleFlatWeights:
                   f"share of weight {w.sum() / total:.2%}")
 
 
+class SamplerMatchedWeights:
+    """
+    Apply a sampler rate table (e.g., B2n s23merged) as pure per-event loss weights with zero repeats.
+    Fitted once on the training split and normalized by the training mean rate (train mean weight == 1.0);
+    getweight applies the stored table directly to valid/test rows without refitting.
+    """
+
+    needs_sample = True
+
+    def __init__(self, array, sample, **sampler_cfg):
+        if sample is None:
+            raise ValueError("SamplerMatchedWeights needs each row's sample label (polars loader only)")
+        y = np.atleast_1d(np.asarray(array, dtype=np.float64))
+        s = np.atleast_1d(np.asarray(sample))
+        if y.ndim != 1 or s.ndim != 1 or s.size != y.size:
+            raise ValueError(f"SamplerMatchedWeights expects matching 1D arrays, got shapes {y.shape} and {s.shape}")
+        if not np.isfinite(y).all() or (y < 0).any():
+            raise ValueError("SamplerMatchedWeights requires finite, non-negative trueE values")
+
+        from transformer_ee.utils import sampler
+
+        table = sampler.fit_rates(y, s, sampler_cfg)
+        train_rates = sampler.rates_of(table, y, s)
+        train_mean = float(np.mean(train_rates))
+        if not np.isfinite(train_mean) or train_mean <= 0:
+            raise ValueError(f"SamplerMatchedWeights: non-positive train mean rate {train_mean}")
+        if sampler_cfg.get("method") == "B2n" and abs(train_mean - 2.0) >= 1e-9:
+            raise ValueError(f"Expected B2n train mean rate 2.0, got {train_mean}")
+
+        self.table = table / train_mean
+        self.train_mean_rate = train_mean
+        self.sampler_cfg = dict(sampler_cfg)
+        self.summary(y, s)
+
+    def getweight(self, x, sample):
+        """Weight(s) for trueE x of the given sample(s); scalar in -> float, array in -> float32 array."""
+        xa = np.atleast_1d(np.asarray(x, dtype=np.float64))
+        sa = np.atleast_1d(np.asarray(sample))
+        if xa.ndim != 1 or sa.ndim != 1 or sa.size != xa.size:
+            raise ValueError(f"SamplerMatchedWeights expects matching 1D arrays, got shapes {xa.shape} and {sa.shape}")
+        if not np.isfinite(xa).all() or (xa < 0).any():
+            raise ValueError("SamplerMatchedWeights requires finite, non-negative trueE values")
+
+        from transformer_ee.utils import sampler
+
+        w = sampler.rates_of(self.table, xa, sa)
+        return float(w[0]) if np.ndim(x) == 0 else w.astype(np.float32)
+
+    def summary(self, y, s):
+        """Printed at fit time (lands in train.log) so a live job can be checked against precheck."""
+        w = np.atleast_1d(self.getweight(y, s)).astype(np.float64)
+        sa = _sample_labels(s, {1, 2, 3})
+        total = float(w.sum())
+        ess = (total ** 2 / float((w ** 2).sum())) if total > 0 else 0.0
+        ess_frac = ess / w.size if w.size else 0.0
+        shares = [float(w[sa == k].sum()) / total if total > 0 else 0.0 for k in (1, 2, 3)]
+        print(
+            f"SamplerMatchedWeights: rows {w.size} mean {w.mean():.4f} max {w.max():.2f} "
+            f"ESS {ess:.0f} ({ess_frac:.1%}) "
+            f"shares S1/S2/S3 {shares[0]:.2%}/{shares[1]:.2%}/{shares[2]:.2%}"
+        )
+
+
 def create_weighter(config: dict, array, sample=None):
     """
     Create a weighter from a config.
@@ -187,6 +250,10 @@ def create_weighter(config: dict, array, sample=None):
         if sample is None:
             raise ValueError("PerSampleFlatWeights needs each row's sample label (polars loader only)")
         weighter = PerSampleFlatWeights(array, sample, **_kwgs)
+    elif config["weight"]["name"] == "SamplerMatchedWeights":
+        if sample is None:
+            raise ValueError("SamplerMatchedWeights needs each row's sample label (polars loader only)")
+        weighter = SamplerMatchedWeights(array, sample, **_kwgs)
     else:
         raise ValueError(f"Unsupported weighter: {config['weight']['name']}")
     return weighter

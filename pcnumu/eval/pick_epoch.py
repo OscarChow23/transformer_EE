@@ -34,9 +34,26 @@ OBJECTIVE = {
     "replay_r08": "weight_block",
     "unweighted_smoothed": "unweighted_5epoch_mean",
     "unweighted_smoothed_w7": "unweighted_7epoch_mean",
+    "unweighted_smoothed_w13": "unweighted_13epoch_mean",
     "unweighted_trough": "unweighted_5epoch_mean_trough7",
 }
 DEFAULT_RULES = ("smoothed", "raw", "replay_r08")
+SKIP_REASON = {
+    "smoothed": "insufficient epochs",
+    "unweighted_smoothed": "insufficient epochs",
+    "unweighted_smoothed_w7": "insufficient epochs",
+    "unweighted_smoothed_w13": "insufficient epochs",
+    "unweighted_trough": "no trough after 7-epoch rise (still falling or too short)",
+    "replay_r08": "skipped for smoke",
+}
+
+
+def window_info_for(rule, e, n_ep):
+    if rule == "unweighted_smoothed_w7":
+        return {"window": 7, "last_eligible_centre": e == n_ep - 4}
+    if rule == "unweighted_smoothed_w13":
+        return {"window": 13, "last_eligible_centre": e == n_ep - 7}
+    return {}
 
 
 def infer(cfg, jobs):
@@ -120,14 +137,7 @@ def main():
     if not all(np.isfinite(v).all() for v in pred.values()):
         sys.exit("non-finite predictions in result.csv")
     rules = {r: p[r] for r in selected_rules if p[r] is not None}
-    skip_reason = {
-        "smoothed": "insufficient epochs",
-        "unweighted_smoothed": "insufficient epochs",
-        "unweighted_smoothed_w7": "insufficient epochs",
-        "unweighted_trough": "no trough after 7-epoch rise (still falling or too short)",
-        "replay_r08": "skipped for smoke",
-    }
-    skipped = {r: skip_reason.get(r, "not available") for r in selected_rules if p[r] is None}
+    skipped = {r: SKIP_REASON.get(r, "not available") for r in selected_rules if p[r] is None}
 
     # 3. one inference per distinct epoch (raw reuses result.csv), then one picked folder and scorecard per rule
     os.makedirs(out)
@@ -159,6 +169,7 @@ def main():
         "smoothed": p["smoothed_value"],
         "unweighted_smoothed": p["unweighted_smoothed_value"],
         "unweighted_smoothed_w7": p["unweighted_smoothed_w7_value"],
+        "unweighted_smoothed_w13": p["unweighted_smoothed_w13_value"],
         "unweighted_trough": p["unweighted_trough_value"],
     }
     for rule, e in rules.items():
@@ -176,9 +187,8 @@ def main():
                          pick={"rule": rule, "objective": OBJECTIVE[rule], "objective_value": obj,
                                "replay_stop_epoch": p["replay_stop_epoch"] if rule == "replay_r08" else None,
                                "trough_trigger_epoch": p["unweighted_trough_trigger"] if rule == "unweighted_trough" else None})
-        window_info = {}
-        if rule == "unweighted_smoothed_w7":
-            window_info = {"window": 7, "last_eligible_centre": e == n_ep - 4}
+        window_info = window_info_for(rule, e, n_ep)
+        if window_info:
             pick_meta["pick"].update(window_info)
         report.write_json(os.path.join(pdir, "checkpoint_metadata.json"), pick_meta)
         subprocess.run([sys.executable, "-I", os.path.join(REPO, "pcnumu/eval/scorecard.py"), run_dir,

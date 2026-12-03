@@ -48,6 +48,19 @@ def MAPE_loss(output, target, weight=None):
     return torch.mean(weight * torch.abs(output - target) / (0.01 + torch.abs(target)))
 
 
+def MAPE_overflow6_loss(output, target, weight=None):
+    """
+    One-sided overflow MAPE: standard MAPE for target <= 6 GeV;
+    for target > 6 GeV, penalize only downward migration below 6 GeV.
+    """
+    below = torch.abs(output - target) / (0.01 + torch.abs(target))
+    above = torch.relu(6.0 - output) / (0.01 + 6.0)
+    per_el = torch.where(target > 6.0, above, below)
+    if weight is None:
+        return torch.mean(per_el)
+    return torch.mean(weight * per_el)
+
+
 ##################################
 # shifted loss functions
 #################################
@@ -94,6 +107,7 @@ loss_function = {
     "mean squared error": MSE_loss,
     "mean absolute error": MAE_loss,
     "mean absolute percentage error": MAPE_loss,
+    "mean absolute percentage error overflow6": MAPE_overflow6_loss,
     "mean absolute cubic error": MACE_loss,
     "shifted mean squared error": MSE_loss_shifted,
     "shifted mean absolute error": MAE_loss_shifted,

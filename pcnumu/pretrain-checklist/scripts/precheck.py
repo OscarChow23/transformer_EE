@@ -345,6 +345,27 @@ def check_effective(args, base, cfg, prov, mhash, argv, rep, config_dir, runs_di
         rep.add("FAIL", S, "name reuse: " + c)
     if not clashes:
         rep.add("PASS", S, "save_path and model_phys_name not used by any other config or run.")
+    # loss-name validation and target_cap + overflow double-cap guard
+    sys.path.insert(0, rep.facts["code_dir"])
+    from transformer_ee.train.loss import loss_function  # pylint: disable=C0415
+    base_losses = dget(cfg, "loss.kwargs.base_loss_names", []) or []
+    unknown_losses = [n for n in base_losses if not isinstance(n, str) or n not in loss_function]
+    if unknown_losses:
+        rep.add("FAIL", "Targets & weights", f"unknown loss name(s) in `loss.kwargs.base_loss_names`: {unknown_losses} "
+                                             f"(available: {sorted(loss_function)}).")
+    elif base_losses:
+        rep.add("PASS", "Targets & weights", f"all `loss.kwargs.base_loss_names` exist in `loss_function`: {base_losses}.")
+    if base_losses:
+        targets = cfg.get("target", []) or []
+        coeffs = dget(cfg, "loss.kwargs.coefficients", None)
+        if len(base_losses) != len(targets):
+            rep.add("FAIL", "Targets & weights", f"`loss.kwargs.base_loss_names` length ({len(base_losses)}) != "
+                                                 f"`target` length ({len(targets)}).")
+        if coeffs is not None and len(coeffs) != len(base_losses):
+            rep.add("FAIL", "Targets & weights", f"`loss.kwargs.coefficients` length ({len(coeffs)}) != "
+                                                 f"`loss.kwargs.base_loss_names` length ({len(base_losses)}).")
+    if cfg.get("target_cap") and any(isinstance(n, str) and "overflow" in n for n in base_losses):
+        rep.add("FAIL", "Targets & weights", "`target_cap` cannot be combined with an `overflow` loss (double-capping).")
 
 
 # ---------------------------------------------------------------- data scan
@@ -466,7 +487,7 @@ def scan_data(cfg, rep, tmpdir, max_rows, overlap_files):
             if sc and sc in header and "sample" in header:  # the rows the loader fits its weighter on
                 tr = df.filter(pl.col(sc) == "train")
                 train_fit.append((tr[tgt[0]].cast(pl.Float64, strict=False).to_numpy(), tr["sample"].to_numpy()))
-                if cfg.get("sampler"):  # the rows the matched validation weights are computed on
+                if cfg.get("sampler") or cfg.get("weight", {}).get("name") == "SamplerMatchedWeights":  # matched/eval valid weights
                     va = df.filter(pl.col(sc) == "valid")
                     valid_fit.append((va[tgt[0]].cast(pl.Float64, strict=False).to_numpy(), va["sample"].to_numpy()))
             base_len = None
@@ -557,6 +578,11 @@ def scan_data(cfg, rep, tmpdir, max_rows, overlap_files):
             else:
                 check_per_sample_weights(cfg, np.concatenate([a for a, _ in train_fit]),
                                          np.concatenate([b for _, b in train_fit]), rep)
+        elif wname == "SamplerMatchedWeights":
+            if not train_fit:
+                rep.add("FAIL", "Targets & weights", "SamplerMatchedWeights needs `sample` and the split column; not found.")
+            else:
+                check_sampler_matched_weights(cfg, train_fit, valid_fit, rep, full_scan=not max_rows)
         elif wname is not None:
             rep.add("FAIL", "Targets & weights", f"precheck does not know weighter `{wname}`; it would go unchecked.")
         if cfg.get("sampler"):
@@ -715,6 +741,65 @@ def check_sampler(cfg, train_fit, valid_fit, rep, full_scan):
             same = np.array_equal(got, want)
             rep.add("INFO" if same else "FAIL", S, f"{split} cell counts {'equal' if same else 'DIFFER from'} the "
                                                    f"frozen study counts `{frozen}`.")
+
+
+def check_sampler_matched_weights(cfg, train_fit, valid_fit, rep, full_scan):
+    """Fit the real SamplerMatchedWeights on train rows and evaluate on train + valid rows, as training will."""
+    S = "Targets & weights"
+    sys.path.insert(0, rep.facts["code_dir"])
+    from transformer_ee.utils import sampler as smp  # pylint: disable=C0415
+    from transformer_ee.utils.weights import SamplerMatchedWeights  # pylint: disable=C0415
+    kw = dict(cfg["weight"].get("kwargs", {}))
+    y, s = (np.concatenate(a) for a in zip(*train_fit))
+    yv, sv = (np.concatenate(a) for a in zip(*valid_fit)) if valid_fit else (np.array([], dtype=np.float64), np.array([]))
+    try:
+        n = smp.cell_counts(y, s)
+        nv = smp.cell_counts(yv, sv) if yv.size else np.zeros_like(n)
+        with contextlib.redirect_stdout(io.StringIO()):
+            wt = SamplerMatchedWeights(y, s, **kw)
+        w_tr = np.asarray(wt.getweight(y, s), dtype=np.float64)
+        w_va = np.asarray(wt.getweight(yv, sv), dtype=np.float64) if yv.size else np.array([], dtype=np.float64)
+    except (ValueError, TypeError) as exc:
+        rep.add("FAIL", S, f"SamplerMatchedWeights cannot be fitted/evaluated: {exc}")
+        return
+    if not (np.isfinite(w_tr).all() and (w_tr > 0).all()):
+        rep.add("FAIL", S, f"SamplerMatchedWeights gives {int((~np.isfinite(w_tr)).sum())} non-finite and "
+                           f"{int((w_tr <= 0).sum())} non-positive weights on the train rows.")
+        return
+    if w_va.size and not (np.isfinite(w_va).all() and (w_va >= 0).all() and w_va.sum() > 0):
+        rep.add("FAIL", S, f"SamplerMatchedWeights gives invalid weights on valid rows "
+                           f"(non-finite {int((~np.isfinite(w_va)).sum())}, negative {int((w_va < 0).sum())}).")
+        return
+    tr_mean = float(w_tr.mean())
+    va_mean = float(w_va.mean()) if w_va.size else None
+    max_w = float(w_tr.max())
+    ess_tr = float(w_tr.sum() ** 2 / (w_tr ** 2).sum() / w_tr.size)
+    ess_va = float(w_va.sum() ** 2 / (w_va ** 2).sum() / w_va.size) if w_va.size else None
+    bs = int(cfg.get("batch_size_train", 1))
+    batch_cv = float(w_tr.std() / (tr_mean * np.sqrt(bs)))
+    w_mass = wt.table * n
+    shares = (w_mass.sum(1) / w_mass.sum()).tolist()
+    shares_str = "/".join(f"{x:.1%}" for x in shares)
+    valid_str = (f"valid mean {va_mean:.4f}, valid ESS {ess_va:.1%} ({int(ess_va * w_va.size)}/{w_va.size})"
+                 if w_va.size else "valid split empty (skipped)")
+    rep.add("INFO", S, f"SamplerMatchedWeights {kw}: train mean {tr_mean:.4f}, {valid_str}, "
+                       f"max weight {max_w:.2f}, per-batch sum(w) CV {batch_cv:.4f} (bs={bs}), "
+                       f"S1/S2/S3 weight shares {shares_str}, "
+                       f"train ESS {ess_tr:.1%} ({int(ess_tr * w_tr.size)}/{w_tr.size}).")
+    rep.facts["weights"] = {
+        "name": "SamplerMatchedWeights", "kwargs": kw,
+        "train_mean": tr_mean, "valid_mean": va_mean, "max_weight": max_w, "batch_sum_w_cv": batch_cv,
+        "weight_shares": shares, "train_ess_frac": ess_tr, "valid_ess_frac": ess_va,
+    }
+    frozen = FROZEN_COUNTS.get(cfg["data_path"])
+    if full_scan and frozen:
+        for split, got in (("train", n), ("valid", nv)):
+            fine = np.load(frozen)[f"n_{split}"]
+            want = np.zeros_like(got)
+            np.add.at(want.T, smp._cells(0.25 * np.arange(fine.shape[1])), fine.T)  # pylint: disable=W0212
+            same = np.array_equal(got, want)
+            rep.add("INFO" if same else "FAIL", S, f"SamplerMatchedWeights {split} cell counts "
+                                                   f"{'equal' if same else 'DIFFER from'} the frozen study counts `{frozen}`.")
 
 
 def check_per_sample_weights(cfg, y, s, rep):

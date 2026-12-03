@@ -88,6 +88,7 @@ def picks(rows, epoch_lines, epochs):
     out["smoothed"], out["smoothed_value"] = smoothed(ck)
     out["unweighted_smoothed"], out["unweighted_smoothed_value"] = smoothed(unw)
     out["unweighted_smoothed_w7"], out["unweighted_smoothed_w7_value"] = smoothed(unw, window=7)
+    out["unweighted_smoothed_w13"], out["unweighted_smoothed_w13_value"] = smoothed(unw, window=13)
     out["unweighted_trough"], out["unweighted_trough_value"], out["unweighted_trough_trigger"] = trough_after_rise(unw)
     if epochs >= WINDOW:
         out["replay_stop_epoch"], out["replay_r08"] = replay_early_stop(wb)
