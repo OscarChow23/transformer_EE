@@ -220,6 +220,23 @@ class SamplerMatchedWeights:
         )
 
 
+class TableWeights:
+    """Per-event loss weights looked up from a pre-computed (3, NC) sampler cell table by (trueE, sample)."""
+
+    needs_sample = True
+
+    def __init__(self, table):
+        self.table = np.asarray(table, dtype=np.float64)
+
+    def getweight(self, x, sample):
+        xa = np.atleast_1d(np.asarray(x, dtype=np.float64))
+        sa = np.atleast_1d(np.asarray(sample))
+        from transformer_ee.utils import sampler
+
+        w = sampler.rates_of(self.table, xa, sa)
+        return float(w[0]) if np.ndim(x) == 0 else w.astype(np.float32)
+
+
 def create_weighter(config: dict, array, sample=None):
     """
     Create a weighter from a config.

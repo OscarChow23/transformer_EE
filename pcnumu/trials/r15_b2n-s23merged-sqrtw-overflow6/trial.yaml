@@ -1,0 +1,22 @@
+# r15 Run 4: sqrt(w) hybrid (hybrid_beta=0.5) + 1-sided overflow6 MAPE on s23merged B2n.
+# r_draw = sqrt(r_full) >= 1 (M = 1.2496*N draws/ep, max 5.86x), w_draw = (M/2N)*sqrt(r_full) (max 3.66x, E[w]=1).
+# 80 epochs = 99.97N total draws (~11.5 h), linear cosine LR P=10.0 / peak=5.0 (8 exact cycles, matched to 197 & 198).
+trial: r15_b2n-s23merged-sqrtw-overflow6
+status: planned
+baseline: r15_b2n-s23merged-overflow6
+hypothesis: >-
+  Splitting s23merged B2n emphasis evenly between sampling (r_draw = sqrt(r_full), max 5.86x,
+  S2/S3 5-8 GeV ~4.2-4.4x) and per-draw loss weights (w_draw = (M/2N)*sqrt(r_full), max 3.66x)
+  with 1-sided overflow6 MAPE keeps the exact same expected gradient as Jobs 197 & 198 while
+  reducing both verbatim-repeat memorisation and single-batch weight variance.
+horns: [fhc]
+add:
+  sampler.hybrid_beta: 0.5
+overrides:
+  model.epochs: 80
+  checkpointing.keep_last_n_epoch_checkpoints: 80
+  lr_scheduler.period_epochs: 10.0
+  lr_scheduler.peak_epoch: 5.0
+resources:
+  mem: 80G
+  time: "16:00:00"

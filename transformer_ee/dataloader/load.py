@@ -177,16 +177,24 @@ def get_train_valid_test_dataloader(config: dict):  # pylint: disable=R0914
             import polars as pl  # pylint: disable=C0415
 
             from transformer_ee.utils import sampler as smp  # pylint: disable=C0415
-            from transformer_ee.utils.weights import NullWeights  # pylint: disable=C0415
+            from transformer_ee.utils.weights import NullWeights, TableWeights  # pylint: disable=C0415
 
             if config["target"][0] != "trueE":
                 raise ValueError("sampler rates are defined on trueE, which must be target[0]")
             ys = lambda ds: (ds.df["trueE"].cast(pl.Float64).to_numpy(), ds.df["sample"].to_numpy())
             table = smp.fit_rates(*ys(train_set), config["sampler"])
             valid_set.matched_weights = smp.matched_weights(table, *ys(valid_set))
-            train_set.weighter = NullWeights()  # the sampler is the flattening
-            train_sampler = smp.BalancedSampler(smp.rates_of(table, *ys(train_set)), config["sampler"]["method"],
-                                                config["seed"])
+            if "hybrid_beta" in config["sampler"]:
+                beta = float(config["sampler"]["hybrid_beta"])
+                draw_table, w_table = smp.hybrid_draw_and_weight_tables(table, smp.cell_counts(*ys(train_set)), beta)
+                train_set.weighter = TableWeights(w_table)
+                draw_rates = smp.rates_of(draw_table, *ys(train_set))
+                print(f"sampler hybrid_beta={beta}: M={int(round(draw_rates.sum())):,} "
+                      f"(max_draw={draw_rates.max():.2f}, max_w={w_table.max():.2f})")
+            else:
+                train_set.weighter = NullWeights()  # the sampler is the flattening
+                draw_rates = smp.rates_of(table, *ys(train_set))
+            train_sampler = smp.BalancedSampler(draw_rates, config["sampler"]["method"], config["seed"])
 
     else:
         raise ValueError(

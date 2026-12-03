@@ -40,6 +40,12 @@ def _check_cfg(cfg):
         raise ValueError("sampler: give 'edges' exactly when target is 'edges'")
     if "cap" in cfg and (cfg["method"] != "A" or not 1 <= cfg["cap"] < math.inf):
         raise ValueError("sampler: 'cap' must be finite, at least 1 (else N draws are out of reach), and only with A")
+    if "hybrid_beta" in cfg:
+        beta = cfg["hybrid_beta"]
+        if isinstance(beta, bool) or not isinstance(beta, (int, float)) or not math.isfinite(beta) or not 0.0 <= beta <= 1.0:
+            raise ValueError(f"sampler: 'hybrid_beta' must be finite in [0, 1], got {beta!r}")
+        if cfg["method"] != "B2n":
+            raise ValueError("sampler: 'hybrid_beta' is supported with method 'B2n' only")
     samples = SAMPLES
     if "merge_samples" in cfg:
         if cfg["merge_samples"] != [[2, 3]] or cfg["target"] != "edges":
@@ -185,6 +191,31 @@ def rates_of(table, y, s):
     return table[_labels(s) - 1, _cells(y)]
 
 
+def hybrid_draw_and_weight_tables(table, n, beta):
+    """Split a B2n rate table r_full >= 1 into (r_draw, w_draw) with exponent beta in [0, 1]:
+      r_draw = r_full ** beta   (>= 1 on occupied cells; guaranteed pass + extra draws)
+      w_draw = c * r_full / r_draw,  c = sum(r_draw * n) / sum(r_full * n)
+    so E_draw[w_draw] == 1 and r_draw * w_draw == c * r_full (exact same expected gradient as B2n).
+    """
+    n = np.asarray(n, dtype=np.float64)
+    table = np.asarray(table, dtype=np.float64)
+    occ = n > 0
+    if not occ.any():
+        raise ValueError("hybrid_draw_and_weight_tables: no occupied cells")
+    if (table[occ] < 1.0 - 1e-9).any():
+        raise ValueError("hybrid_draw_and_weight_tables requires B2n rates >= 1 on occupied cells")
+    r_draw = np.where(occ, np.power(np.where(occ, table, 1.0), float(beta)), 0.0)
+    M = float((r_draw * n).sum())
+    total_full = float((table * n).sum())
+    c = M / total_full
+    w_draw = np.where(occ, c * table / np.where(occ, r_draw, 1.0), 0.0)
+    if not np.isclose(float((r_draw * w_draw * n).sum()) / M, 1.0, rtol=1e-9, atol=0):
+        raise ValueError("hybrid_draw_and_weight_tables: expected per-draw weight != 1")
+    if not np.allclose(r_draw * w_draw, c * table, rtol=1e-9, atol=0):
+        raise ValueError("hybrid_draw_and_weight_tables: r_draw * w_draw != c * r_full")
+    return r_draw, w_draw
+
+
 class BalancedSampler(torch.utils.data.Sampler):
     """Draws each epoch's training indices from per-event rates; keeps every epoch's per-event draw counts."""
 
@@ -192,15 +223,22 @@ class BalancedSampler(torch.utils.data.Sampler):
         self.rates = torch.as_tensor(np.asarray(rates, dtype=np.float64))
         self.method = method
         self.n = len(self.rates)
+        self.total_draws = int(round(float(self.rates.sum().item()))) if method == "B2n" else self.n
+        if method == "B2n" and self.total_draws < self.n:
+            raise ValueError(f"B2n total_draws ({self.total_draws}) < n ({self.n})")
         self.g = torch.Generator().manual_seed(int(seed))  # private: model init and dropout keep the global stream
         self.counts = []  # one uint16 vector of length n per epoch, the draws that were actually trained on
 
     def __len__(self):
-        return 2 * self.n if self.method == "B2n" else self.n
+        return self.total_draws
 
     def __iter__(self):
-        if self.method == "B2n":  # every event once, plus N draws on the excess: expected draws = rate
-            idx = torch.cat([torch.arange(self.n), torch.multinomial(self.rates - 1, self.n, True, generator=self.g)])
+        if self.method == "B2n":  # every event once, plus (total_draws - n) extra draws on excess: expected draws = rate
+            extra = self.total_draws - self.n
+            if extra > 0:
+                idx = torch.cat([torch.arange(self.n), torch.multinomial(self.rates - 1, extra, True, generator=self.g)])
+            else:
+                idx = torch.arange(self.n)
             idx = idx[torch.randperm(len(idx), generator=self.g)]
         else:
             idx = torch.multinomial(self.rates, self.n, True, generator=self.g)
