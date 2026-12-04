@@ -701,6 +701,11 @@ def check_sampler(cfg, train_fit, valid_fit, rep, full_scan):
         rep.add("INFO", S, f"`sampler` {sc}: hybrid mode (beta={sc['hybrid_beta']}); training uses residual "
                            "TableWeights so E[draws] * w_draw matches full B2n; the `weight` block above weights "
                            "validation only (r08-weighted diagnostic); checkpoint uses matched validation on r_full.")
+    elif "rate_power" in sc or "max_rate" in sc:
+        mode = f"rate_power={sc['rate_power']}" if "rate_power" in sc else f"max_rate={sc['max_rate']}"
+        rep.add("INFO", S, f"`sampler` {sc}: modified B2n ({mode}); training weights are all 1; the `weight` block "
+                           "above weights validation only (r08-weighted diagnostic); checkpoint uses matched "
+                           "validation weights built from the modified table (not full B2n).")
     else:
         rep.add("INFO", S, f"`sampler` {sc}: training weights are all 1; the `weight` block above weights validation only "
                            "(logged as the r08-weighted diagnostic); the checkpoint uses matched validation weights.")

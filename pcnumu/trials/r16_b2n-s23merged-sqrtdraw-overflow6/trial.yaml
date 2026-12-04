@@ -5,9 +5,9 @@ trial: r16_b2n-s23merged-sqrtdraw-overflow6
 status: planned
 baseline: r15_b2n-s23merged-overflow6
 hypothesis: >-
-  Direct unweighted ablation of Job 200 (sqrtw): using the exact same gentle sqrt-draw sampler
-  (rate_power=0.5, M=1.25N/ep, max 5.86x, S3 3-6 GeV ~3.2x) with unit loss weights (train-step ESS=100%,
-  matched-val ESS ~78%) tests whether softening the 17x tail target fixes both overfitting and bulk sharpness.
+  Using the same gentle sqrt-draw sampler as Job 200 (rate_power=0.5, M=1.25N/ep, max 5.86x,
+  S3 3-6 GeV 2.4-4.1x) with unit loss weights (train-step ESS=100%, matched-val ESS 78.3% on the
+  softened table) tests softening the 17x tail target to its square root with zero weight variance.
 horns: [fhc]
 add:
   sampler.rate_power: 0.5

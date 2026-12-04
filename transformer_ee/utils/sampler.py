@@ -122,6 +122,21 @@ def target_rates(n, cfg):
     return r * n.sum() / (r * n).sum()
 
 
+def _rounded_power_rates(r_b2n, n, power):
+    """Raise occupied B2n rates r_b2n >= 1 to `power` and rescale excess to exact integer total K = round(sum(r_raw * n))."""
+    occ = n > 0
+    N = float(n.sum())
+    r_raw = np.where(occ, np.power(np.where(occ, r_b2n, 1.0), float(power)), 0.0)
+    R = float((r_raw * n).sum())
+    K = int(round(R))
+    extra = K - int(round(N))
+    if extra > 0 and (R - N) > 0.0:
+        q_draw = np.where(occ, 1.0 + extra * (r_raw - 1.0) / (R - N), 0.0)
+    else:
+        q_draw = np.where(occ, 1.0, 0.0)
+    return q_draw, K
+
+
 def rate_table(n, cfg):
     """(3, NC) expected draws per event per epoch for this sampler config."""
     n = np.asarray(n, dtype=np.float64)
@@ -134,14 +149,8 @@ def rate_table(n, cfg):
         lam = _solve(lambda l: np.where(occ, np.maximum(n, l * rt * n), 0).sum(), 2 * N)
         r_b2n = np.where(occ, np.maximum(1.0, lam * rt), 0.0)
         if "rate_power" in cfg:
-            p = float(cfg["rate_power"])
-            r_raw = np.where(occ, np.power(np.where(occ, r_b2n, 1.0), p), 0.0)
-            R = float((r_raw * n).sum())
-            K = int(round(R))
-            extra = K - int(round(N))
-            if extra > 0 and (R - N) > 0.0:
-                return np.where(occ, 1.0 + extra * (r_raw - 1.0) / (R - N), 0.0)
-            return np.where(occ, 1.0, 0.0)
+            q_draw, _ = _rounded_power_rates(r_b2n, n, float(cfg["rate_power"]))
+            return q_draw
         return r_b2n
     if "cap" in cfg:
         lam = _solve(lambda l: (np.minimum(l * rt, cfg["cap"]) * n).sum(), N)
@@ -206,12 +215,17 @@ def check_rates(n, r, cfg, tol=1e-6):
             lam0 = _solve(lambda l: np.where(occ, np.maximum(n, l * rt * n), 0).sum(), 2 * N)
             r_b2n = np.where(occ, np.maximum(1.0, lam0 * rt), 0.0)
             r_raw = np.where(occ, np.power(np.where(occ, r_b2n, 1.0), p), 0.0)
-            R = float((r_raw * n).sum())
-            K = int(round(R))
-            extra = K - int(round(N))
-            want = np.where(occ, 1.0 + extra * (r_raw - 1.0) / (R - N), 0.0) if (extra > 0 and (R - N) > 0.0) else np.where(occ, 1.0, 0.0)
-            if (r[occ] < 1 - tol).any() or not close((r * n).sum(), K) or not close(r, want):
-                bad.append("B2n rate_power: rates do not match rounded r_b2n ** rate_power")
+            K = int(round(float((r_raw * n).sum())))
+            if (r[occ] < 1 - tol).any() or not close((r * n).sum(), K):
+                bad.append("B2n rate_power: a rate below 1 or total not K=round(sum(r_b2n**p * n))")
+            boosted = occ & (r_raw > 1 + tol)
+            unboosted = occ & ~boosted
+            if unboosted.any() and not close(r[unboosted], 1.0):
+                bad.append("B2n rate_power: unboosted cells must have rate 1")
+            if boosted.any():
+                scale = (r[boosted] - 1.0) / (r_raw[boosted] - 1.0)
+                if not close(scale, scale[0]):
+                    bad.append("B2n rate_power: excess (r - 1) is not proportional to (r_b2n**p - 1)")
         else:
             boosted = occ & (r > 1 + tol)
             lam = (r / np.where(boosted, rt, 1))[boosted]
@@ -260,15 +274,7 @@ def hybrid_draw_and_weight_tables(table, n, beta):
         raise ValueError("hybrid_draw_and_weight_tables: no occupied cells")
     if (table[occ] < 1.0 - 1e-9).any():
         raise ValueError("hybrid_draw_and_weight_tables requires B2n rates >= 1 on occupied cells")
-    N = float(n.sum())
-    r_raw = np.where(occ, np.power(np.where(occ, table, 1.0), float(beta)), 0.0)
-    R = float((r_raw * n).sum())
-    K = int(round(R))
-    extra = K - int(round(N))
-    if extra > 0 and (R - N) > 0.0:
-        q_draw = np.where(occ, 1.0 + extra * (r_raw - 1.0) / (R - N), 0.0)
-    else:
-        q_draw = np.where(occ, 1.0, 0.0)
+    q_draw, K = _rounded_power_rates(table, n, float(beta))
     total_full = float((table * n).sum())
     c = K / total_full
     w_draw = np.where(occ, c * table / np.where(occ, q_draw, 1.0), 0.0)
