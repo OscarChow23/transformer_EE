@@ -124,6 +124,69 @@ class TestHybridSampler(unittest.TestCase):
         with self.assertRaises(ValueError):
             smp.fit_rates(self.y, self.s, {"target": "flat8", "method": "A", "hybrid_beta": 0.5})
 
+    def test_rate_power_invariants_and_sampler(self):
+        n = smp.cell_counts(self.y, self.s)
+        cfg_p = dict(self.cfg, rate_power=0.5)
+        r_p = smp.fit_rates(self.y, self.s, cfg_p)
+        occ = n > 0
+        self.assertTrue((r_p[occ] >= 1.0).all())
+        self.assertTrue((r_p[~occ] == 0.0).all())
+        K = int(round(float((r_p * n).sum())))
+        self.assertAlmostEqual(float((r_p * n).sum()), K, places=6)
+        self.assertLess(K, 2 * len(self.y))
+        self.assertGreater(K, len(self.y))
+        # Exact match with hybrid_draw_and_weight_tables q_draw
+        r_full = smp.fit_rates(self.y, self.s, self.cfg)
+        q_draw, _ = smp.hybrid_draw_and_weight_tables(r_full, n, 0.5)
+        np.testing.assert_allclose(r_p, q_draw, rtol=1e-9, atol=0)
+        # Sampler draws exact K events with every event >= 1
+        ev_r = smp.rates_of(r_p, self.y, self.s)
+        samp = smp.BalancedSampler(ev_r, "B2n", seed=3)
+        self.assertEqual(len(samp), K)
+        draws = list(iter(samp))
+        self.assertEqual(len(draws), K)
+        self.assertTrue((np.bincount(draws, minlength=len(self.y)) >= 1).all())
+        # rate_power=1.0 reproduces plain B2n
+        r_1 = smp.fit_rates(self.y, self.s, dict(self.cfg, rate_power=1.0))
+        np.testing.assert_allclose(r_1, r_full, rtol=1e-9, atol=0)
+
+    def test_max_rate_invariants_and_sampler(self):
+        n = smp.cell_counts(self.y, self.s)
+        cap = 6.0
+        cfg_c = dict(self.cfg, max_rate=cap)
+        r_c = smp.fit_rates(self.y, self.s, cfg_c)
+        occ = n > 0
+        self.assertTrue((r_c[occ] >= 1.0 - 1e-9).all())
+        self.assertTrue((r_c[occ] <= cap + 1e-9).all())
+        self.assertTrue((r_c[~occ] == 0.0).all())
+        self.assertAlmostEqual(float((r_c * n).sum()), 2.0 * len(self.y), places=5)
+        # Sampler draws exact 2N events with every event >= 1
+        ev_r = smp.rates_of(r_c, self.y, self.s)
+        samp = smp.BalancedSampler(ev_r, "B2n", seed=4)
+        self.assertEqual(len(samp), 2 * len(self.y))
+        draws = list(iter(samp))
+        self.assertEqual(len(draws), 2 * len(self.y))
+        self.assertTrue((np.bincount(draws, minlength=len(self.y)) >= 1).all())
+
+    def test_validation_rejects_bad_rate_power_and_max_rate(self):
+        for bad in (0.0, -0.5, 1.5, True, "0.5"):
+            with self.assertRaises(ValueError):
+                smp.fit_rates(self.y, self.s, dict(self.cfg, rate_power=bad))
+        for bad in (2.0, 1.0, -3.0, float("inf"), True, "6"):
+            with self.assertRaises(ValueError):
+                smp.fit_rates(self.y, self.s, dict(self.cfg, max_rate=bad))
+        with self.assertRaises(ValueError):
+            smp.fit_rates(self.y, self.s, {"target": "flat8", "method": "A", "rate_power": 0.5})
+        with self.assertRaises(ValueError):
+            smp.fit_rates(self.y, self.s, {"target": "flat8", "method": "A", "max_rate": 6.0})
+        # Mutual exclusivity
+        with self.assertRaises(ValueError):
+            smp.fit_rates(self.y, self.s, dict(self.cfg, hybrid_beta=0.5, rate_power=0.5))
+        with self.assertRaises(ValueError):
+            smp.fit_rates(self.y, self.s, dict(self.cfg, hybrid_beta=0.5, max_rate=6.0))
+        with self.assertRaises(ValueError):
+            smp.fit_rates(self.y, self.s, dict(self.cfg, rate_power=0.5, max_rate=6.0))
+
 
 if __name__ == "__main__":
     unittest.main()

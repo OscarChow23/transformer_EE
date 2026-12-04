@@ -46,6 +46,21 @@ def _check_cfg(cfg):
             raise ValueError(f"sampler: 'hybrid_beta' must be finite in [0, 1], got {beta!r}")
         if cfg["method"] != "B2n":
             raise ValueError("sampler: 'hybrid_beta' is supported with method 'B2n' only")
+    if "rate_power" in cfg:
+        p = cfg["rate_power"]
+        if isinstance(p, bool) or not isinstance(p, (int, float)) or not math.isfinite(p) or not 0.0 < p <= 1.0:
+            raise ValueError(f"sampler: 'rate_power' must be finite in (0, 1], got {p!r}")
+        if cfg["method"] != "B2n":
+            raise ValueError("sampler: 'rate_power' is supported with method 'B2n' only")
+    if "max_rate" in cfg:
+        cap = cfg["max_rate"]
+        if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not math.isfinite(cap) or not cap > 2.0:
+            raise ValueError(f"sampler: 'max_rate' must be finite and > 2.0 (else 2N draws are out of reach), got {cap!r}")
+        if cfg["method"] != "B2n":
+            raise ValueError("sampler: 'max_rate' is supported with method 'B2n' only")
+    b2n_mods = [k for k in ("hybrid_beta", "rate_power", "max_rate") if k in cfg]
+    if len(b2n_mods) > 1:
+        raise ValueError(f"sampler: B2n modifiers {b2n_mods} are mutually exclusive")
     samples = SAMPLES
     if "merge_samples" in cfg:
         if cfg["merge_samples"] != [[2, 3]] or cfg["target"] != "edges":
@@ -112,8 +127,22 @@ def rate_table(n, cfg):
     n = np.asarray(n, dtype=np.float64)
     rt, occ, N = target_rates(n, cfg), n > 0, n.sum()
     if cfg["method"] == "B2n":
+        if "max_rate" in cfg:
+            cap = float(cfg["max_rate"])
+            lam = _solve(lambda l: np.where(occ, np.clip(l * rt, 1.0, cap) * n, 0.0).sum(), 2 * N)
+            return np.where(occ, np.clip(lam * rt, 1.0, cap), 0.0)
         lam = _solve(lambda l: np.where(occ, np.maximum(n, l * rt * n), 0).sum(), 2 * N)
-        return np.where(occ, np.maximum(1.0, lam * rt), 0.0)
+        r_b2n = np.where(occ, np.maximum(1.0, lam * rt), 0.0)
+        if "rate_power" in cfg:
+            p = float(cfg["rate_power"])
+            r_raw = np.where(occ, np.power(np.where(occ, r_b2n, 1.0), p), 0.0)
+            R = float((r_raw * n).sum())
+            K = int(round(R))
+            extra = K - int(round(N))
+            if extra > 0 and (R - N) > 0.0:
+                return np.where(occ, 1.0 + extra * (r_raw - 1.0) / (R - N), 0.0)
+            return np.where(occ, 1.0, 0.0)
+        return r_b2n
     if "cap" in cfg:
         lam = _solve(lambda l: (np.minimum(l * rt, cfg["cap"]) * n).sum(), N)
         return np.minimum(lam * rt, cfg["cap"])
@@ -159,12 +188,37 @@ def check_rates(n, r, cfg, tol=1e-6):
     if (r[~occ] != 0).any() or (r < 0).any():
         bad.append("rates must be 0 in empty cells and never negative")
     if cfg["method"] == "B2n":
-        boosted = occ & (r > 1 + tol)
-        lam = (r / np.where(boosted, rt, 1))[boosted]
-        if (r[occ] < 1 - tol).any() or not close((r * n).sum(), 2 * N):
-            bad.append("B2n: a rate below 1, or total not 2N")
-        if boosted.any() and (not close(lam, lam[0]) or (lam[0] * rt[occ & ~boosted] > 1 + tol).any()):
-            bad.append("B2n: boosted cells are not max(1, lam * target)")
+        if "max_rate" in cfg:
+            cap = float(cfg["max_rate"])
+            if (r[occ] < 1 - tol).any() or (r[occ] > cap * (1 + tol)).any() or not close((r * n).sum(), 2 * N):
+                bad.append("B2n max_rate: rate outside [1, max_rate] or total not 2N")
+            interior = occ & (r > 1 + tol) & (r < cap * (1 - tol))
+            if interior.any():
+                lam = (r / np.where(interior, rt, 1))[interior]
+                floored = occ & (r <= 1 + tol)
+                capped = occ & (r >= cap * (1 - tol))
+                if (not close(lam, lam[0])
+                        or (floored.any() and (lam[0] * rt[floored] > 1 + tol).any())
+                        or (capped.any() and (lam[0] * rt[capped] < cap * (1 - tol)).any())):
+                    bad.append("B2n max_rate: rates are not clip(lam * target, 1, max_rate)")
+        elif "rate_power" in cfg:
+            p = float(cfg["rate_power"])
+            lam0 = _solve(lambda l: np.where(occ, np.maximum(n, l * rt * n), 0).sum(), 2 * N)
+            r_b2n = np.where(occ, np.maximum(1.0, lam0 * rt), 0.0)
+            r_raw = np.where(occ, np.power(np.where(occ, r_b2n, 1.0), p), 0.0)
+            R = float((r_raw * n).sum())
+            K = int(round(R))
+            extra = K - int(round(N))
+            want = np.where(occ, 1.0 + extra * (r_raw - 1.0) / (R - N), 0.0) if (extra > 0 and (R - N) > 0.0) else np.where(occ, 1.0, 0.0)
+            if (r[occ] < 1 - tol).any() or not close((r * n).sum(), K) or not close(r, want):
+                bad.append("B2n rate_power: rates do not match rounded r_b2n ** rate_power")
+        else:
+            boosted = occ & (r > 1 + tol)
+            lam = (r / np.where(boosted, rt, 1))[boosted]
+            if (r[occ] < 1 - tol).any() or not close((r * n).sum(), 2 * N):
+                bad.append("B2n: a rate below 1, or total not 2N")
+            if boosted.any() and (not close(lam, lam[0]) or (lam[0] * rt[occ & ~boosted] > 1 + tol).any()):
+                bad.append("B2n: boosted cells are not max(1, lam * target)")
     elif "cap" in cfg:
         free = occ & (r < cfg["cap"] * (1 - tol))
         lam = (r / np.where(free, rt, 1))[free]

@@ -195,7 +195,9 @@ def get_train_valid_test_dataloader(config: dict):  # pylint: disable=R0914
                 train_set.weighter = NullWeights()  # the sampler is the flattening
                 draw_rates = smp.rates_of(table, *ys(train_set))
             train_sampler = smp.BalancedSampler(draw_rates, config["sampler"]["method"], config["seed"])
-            if "hybrid_beta" not in config["sampler"] and config["sampler"]["method"] == "B2n":
+            if ("hybrid_beta" not in config["sampler"]
+                    and "rate_power" not in config["sampler"]
+                    and config["sampler"]["method"] == "B2n"):
                 if train_sampler.total_draws != 2 * len(train_set):
                     raise ValueError(f"Plain B2n total_draws ({train_sampler.total_draws}) != 2N ({2 * len(train_set)})")
 

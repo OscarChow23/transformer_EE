@@ -1,0 +1,15 @@
+# r15 Run 6: Draw-capped unweighted B2n (max_rate=6.0, re-solved to 2N, w=1) + 1-sided overflow6 MAPE on s23merged B2n.
+# Exact 2N draws/ep (50 ep = 100N, P=6.25, 8 exact cycles), max 6.0x repeats, unweighted (ESS=100%), matched_val_ESS ~68%.
+trial: r15_b2n-s23merged-cap6-overflow6
+status: planned
+baseline: r15_b2n-s23merged-overflow6
+hypothesis: >-
+  Capping per-event B2n draw rate at max_rate=6.0 (re-solved to exact 2N draws/ep, unweighted ESS=100%,
+  matched-val ESS ~68%) eliminates 17x extreme-tail memorisation while keeping strong S3 3-6 GeV coverage (6x)
+  and boosting S3 1-3 GeV oscillation-dip share.
+horns: [fhc]
+add:
+  sampler.max_rate: 6.0
+resources:
+  mem: 80G
+  time: "16:00:00"
