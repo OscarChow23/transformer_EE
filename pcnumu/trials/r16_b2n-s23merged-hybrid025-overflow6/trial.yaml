@@ -1,0 +1,19 @@
+# r16 weekend slot 2: hybrid_beta=0.25 (M=1.094N, max_draw=2.42x, w=[0.547, 7.75], train ESS=45.8%).
+# 69 epochs = 75.5N draws, 6 exact cycles (P=11.5, peak=5.75).
+trial: r16_b2n-s23merged-hybrid025-overflow6
+status: planned
+baseline: r15_b2n-s23merged-overflow6
+hypothesis: >-
+  Intermediate hybrid (beta=0.25) between alphaweights (beta=0, Mig 4.08%, clean loss) and sqrtw
+  (beta=0.5, Res13 12.74%, #1 overall), keeping the exact full B2n objective at train-step ESS 45.8%.
+horns: [fhc]
+add:
+  sampler.hybrid_beta: 0.25
+overrides:
+  model.epochs: 69
+  checkpointing.keep_last_n_epoch_checkpoints: 69
+  lr_scheduler.period_epochs: 11.5
+  lr_scheduler.peak_epoch: 5.75
+resources:
+  mem: 80G
+  time: "14:00:00"

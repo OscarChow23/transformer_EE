@@ -1,0 +1,17 @@
+# r16 weekend slot 5: alphaweights (beta=0) capped at max_w=8.0 (weight.kwargs.max_rate=16.0, ESS=33.2%).
+# 75 epochs = 75N draws, 6 exact cycles (P=12.5).
+trial: r16_b2n-s23merged-alphaweights-overflow6-wcap8
+status: planned
+baseline: r15_b2n-s23merged-alphaweights-overflow6
+hypothesis: >-
+  Capping SamplerMatchedWeights at max_w=8.0 (max_rate=16.0, ESS 27.1% -> 33.2%) trims only the
+  highest >8x tail weights while keeping zero repeats and near-full S3 [3, 6) GeV weights.
+horns: [fhc]
+add:
+  weight.kwargs.max_rate: 16.0
+overrides:
+  model.epochs: 75
+  checkpointing.keep_last_n_epoch_checkpoints: 75
+resources:
+  mem: 80G
+  time: "14:00:00"

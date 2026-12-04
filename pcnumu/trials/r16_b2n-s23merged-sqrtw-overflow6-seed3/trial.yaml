@@ -1,0 +1,15 @@
+# r16 weekend slot 7: sqrtw (beta=0.5) seed 3 (60 ep = 75N, 6 cycles, P=10.0).
+trial: r16_b2n-s23merged-sqrtw-overflow6-seed3
+status: planned
+baseline: r15_b2n-s23merged-sqrtw-overflow6
+hypothesis: >-
+  Third random seed (seed=3) of current #1 model (r15_b2n-s23merged-sqrtw-overflow6) at 6 cycles
+  (60 ep = 75N) to establish a 3-seed mean/spread and enable 3-seed ensembling.
+horns: [fhc]
+overrides:
+  seed: 3
+  model.epochs: 60
+  checkpointing.keep_last_n_epoch_checkpoints: 60
+resources:
+  mem: 80G
+  time: "14:00:00"
