@@ -1,7 +1,7 @@
-# r15 Run 5: Softened unweighted sqrt-draw (rate_power=0.5, w=1) + 1-sided overflow6 MAPE on s23merged B2n.
+# r16 Run 1: Softened unweighted sqrt-draw (rate_power=0.5, w=1) + 1-sided overflow6 MAPE on s23merged B2n.
 # r_draw = sqrt(r_full) >= 1 (M = 1.2496*N draws/ep, max 5.86x, S3 [3,6) ~3.2x), unweighted (ESS=100%), matched_val_ESS ~78%.
 # 80 epochs = 99.97N total draws (~11.5 h), linear cosine LR P=10.0 / peak=5.0 (8 exact cycles, direct unweighted ablation of Job 200).
-trial: r15_b2n-s23merged-sqrtdraw-overflow6
+trial: r16_b2n-s23merged-sqrtdraw-overflow6
 status: planned
 baseline: r15_b2n-s23merged-overflow6
 hypothesis: >-

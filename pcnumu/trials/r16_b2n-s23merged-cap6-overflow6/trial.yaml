@@ -1,6 +1,6 @@
-# r15 Run 6: Draw-capped unweighted B2n (max_rate=6.0, re-solved to 2N, w=1) + 1-sided overflow6 MAPE on s23merged B2n.
+# r16 Run 2: Draw-capped unweighted B2n (max_rate=6.0, re-solved to 2N, w=1) + 1-sided overflow6 MAPE on s23merged B2n.
 # Exact 2N draws/ep (50 ep = 100N, P=6.25, 8 exact cycles), max 6.0x repeats, unweighted (ESS=100%), matched_val_ESS ~68%.
-trial: r15_b2n-s23merged-cap6-overflow6
+trial: r16_b2n-s23merged-cap6-overflow6
 status: planned
 baseline: r15_b2n-s23merged-overflow6
 hypothesis: >-
