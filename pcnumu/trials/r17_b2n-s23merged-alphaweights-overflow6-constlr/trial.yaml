@@ -1,0 +1,16 @@
+# r17 slot 3: constant-LR (1e-4) control for alphaweights (beta=0) + overflow6 (75 ep).
+# Exact A/B against r16_b2n-s23merged-alphaweights-overflow6-seed2 (same seed=2, same 76/4/20 split,
+# only lr_scheduler disabled) to test whether linear-cosine LR helps, hurts, or is neutral on alphaW.
+trial: r17_b2n-s23merged-alphaweights-overflow6-constlr
+status: planned
+baseline: r16_b2n-s23merged-alphaweights-overflow6-seed2
+hypothesis: >-
+  Disabling the linear-cosine LR schedule (constant AdamW lr=1e-4) on the exact r16_alphaW_seed2
+  configuration (same seed=2, same 76/4/20 split, 75 ep) directly tests whether LR cycling improves
+  performance or stability on overflow6 alphaweights.
+horns: [fhc]
+overrides:
+  lr_scheduler: null
+resources:
+  mem: 80G
+  time: "14:00:00"
