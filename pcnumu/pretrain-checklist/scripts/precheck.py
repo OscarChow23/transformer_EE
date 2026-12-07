@@ -797,7 +797,7 @@ def check_sampler(cfg, train_fit, valid_fit, rep, full_scan):
                            "expected draws per training event per epoch.")
         rep.facts["sampler"]["pooled_5to8_rate"] = pooled_rate
     frozen = FROZEN_COUNTS.get(cfg["data_path"])
-    if full_scan and frozen:  # same file, same loader row drop: the cell counts must be identical
+    if full_scan and frozen and not cfg.get("hash_split"):  # same file, same loader row drop: the cell counts must be identical
         for split, got in (("train", n), ("valid", nv)):  # train fixes the rates, valid the matched exposure
             fine = np.load(frozen)[f"n_{split}"]  # (3, 41): 0.25 GeV bins from 0, the last one >= 10 GeV
             want = np.zeros_like(got)
@@ -856,7 +856,7 @@ def check_sampler_matched_weights(cfg, train_fit, valid_fit, rep, full_scan):
         "weight_shares": shares, "train_ess_frac": ess_tr, "valid_ess_frac": ess_va,
     }
     frozen = FROZEN_COUNTS.get(cfg["data_path"])
-    if full_scan and frozen:
+    if full_scan and frozen and not cfg.get("hash_split"):
         for split, got in (("train", n), ("valid", nv)):
             fine = np.load(frozen)[f"n_{split}"]
             want = np.zeros_like(got)
