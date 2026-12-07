@@ -87,8 +87,10 @@ def get_train_valid_test_dataloader(config: dict):  # pylint: disable=R0914
 
         validate_target_cap(config)
     train_sampler = None  # set for "sampler" configs; otherwise the loader shuffles as before
-    if config.get("subsample") and not config.get("split_column"):  # never ignore a requested subsample silently
-        raise ValueError("subsample requires split_column (polars)")
+    if config.get("split_column") and config.get("hash_split"):
+        raise ValueError("split_column and hash_split are mutually exclusive; set split_column to null when using hash_split")
+    if config.get("subsample") and not (config.get("split_column") or config.get("hash_split")):  # never ignore a requested subsample silently
+        raise ValueError("subsample requires split_column or hash_split (polars)")
     if dataframe_type == "pandas":
         import pandas as pd  # pylint: disable=C0415
 
@@ -96,8 +98,8 @@ def get_train_valid_test_dataloader(config: dict):  # pylint: disable=R0914
             Normalized_pandas_Dataset_with_cache,
         )
 
-        if config.get("split_column") or config.get("sampler"):
-            raise ValueError("split_column and sampler are only supported with dataframe_type 'polars'")
+        if config.get("split_column") or config.get("hash_split") or config.get("sampler"):
+            raise ValueError("split_column, hash_split and sampler are only supported with dataframe_type 'polars'")
         df = pd.read_csv(config["data_path"])
         train_idx, valid_idx, test_idx = get_sample_indices(len(df), config)
         train_set = Normalized_pandas_Dataset_with_cache(
@@ -121,14 +123,24 @@ def get_train_valid_test_dataloader(config: dict):  # pylint: disable=R0914
 
         df = get_polars_df_from_file(config["data_path"])
         split_column = config.get("split_column")
-        if split_column:
-            # Pre-assigned split (e.g. stratified per sample upstream).
-            # Rows keep file order, so result.csv lines up with the file's test rows.
+        hash_split = config.get("hash_split")
+        if split_column or hash_split:
+            # Pre-assigned or deterministic hashed split (rows keep file order,
+            # so result.csv lines up with the file's test rows).
             import polars as pl  # pylint: disable=C0415
 
-            labels = set(df.get_column(split_column).unique().to_list())
-            if not labels <= {"train", "valid", "test"}:
-                raise ValueError(f"{split_column} has labels {labels}; expected train/valid/test")
+            if hash_split:
+                from transformer_ee.utils.event_hash import assign_hash_split  # pylint: disable=C0415
+
+                split_arr = assign_hash_split(df, hash_split)
+                split_series = pl.Series("_hash_split", split_arr)
+                split_desc = f"hash_split {hash_split}"
+            else:
+                labels = set(df.get_column(split_column).unique().to_list())
+                if not labels <= {"train", "valid", "test"}:
+                    raise ValueError(f"{split_column} has labels {labels}; expected train/valid/test")
+                split_series = df.get_column(split_column)
+                split_desc = split_column
             sub = config.get("subsample")
             if sub:
                 # Lets one input sample's size be reduced when several samples are trained together:
@@ -140,14 +152,16 @@ def get_train_valid_test_dataloader(config: dict):  # pylint: disable=R0914
                 ids = (df[c].cast(pl.UInt64).to_numpy() for c in ("run", "subrun", "cycle", "evt"))
                 u = event_uniform(*ids, sub["seed"])  # same per-event hash as the split column
                 drop = ((df["sample"].to_numpy() == sub["sample"])
-                        & df[split_column].is_in(sub["splits"]).to_numpy() & (u >= sub["keep"]))
-                df = df.filter(pl.Series(~drop))
+                        & split_series.is_in(sub["splits"]).to_numpy() & (u >= sub["keep"]))
+                keep_mask = pl.Series(~drop)
+                df = df.filter(keep_mask)
+                split_series = split_series.filter(keep_mask)
                 print("subsample dropped:\t", int(drop.sum()), sub)
             train_df, valid_df, test_df = (
-                df.filter(pl.col(split_column) == name) for name in ("train", "valid", "test")
+                df.filter(split_series == name) for name in ("train", "valid", "test")
             )
-            del df
-            print("split from column:\t", split_column)
+            del df, split_series
+            print("split from:\t", split_desc)
             print("train indicies size:\t", train_df.height)
             print("valid indicies size:\t", valid_df.height)
             print("test  indicies size:\t", test_df.height)

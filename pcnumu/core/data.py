@@ -36,6 +36,29 @@ def scorecard_of(run_dir):
 
 
 # ---------- predictions ----------
+def _load_split_rows(data_path, cfg, split_name, cols):
+    """Read rows for `split_name` ('train'/'valid'/'test') using split_column or hash_split."""
+    sc = cfg.get("split_column")
+    hs = cfg.get("hash_split")
+    if sc and hs:
+        sys.exit("config sets both split_column and hash_split; they are mutually exclusive")
+    if not (sc or hs):
+        sys.exit("config has neither split_column nor hash_split; the frozen split needs one of them")
+    if hs:
+        if REPO not in sys.path:
+            sys.path.insert(0, REPO)
+        from transformer_ee.utils.event_hash import assign_hash_split  # pylint: disable=C0415
+
+        need = list(dict.fromkeys(ID_COLUMNS[:4] + list(cols)))
+        df = pl.scan_csv(data_path, infer_schema_length=0).select(need).collect()
+        mask = assign_hash_split(df, hs) == split_name
+        return df.filter(pl.Series(mask)).select(cols)
+    return (pl.scan_csv(data_path, infer_schema_length=0)
+            .filter(pl.col(sc) == split_name)
+            .select(cols)
+            .collect())
+
+
 def load_test_predictions(cfg, model_dir):
     """Predictions aligned with the data file's test rows.
 
@@ -43,15 +66,9 @@ def load_test_predictions(cfg, model_dir):
     source CSV as Float64; result.csv's float32 truths are used only to check the alignment.
     The fingerprint is the sha256 of the test rows' event IDs and sample labels in file order.
     """
-    sc = cfg.get("split_column")
-    if not sc:
-        sys.exit("config has no split_column; the frozen test set needs the split file")
     targets = cfg["target"]
     res = pl.read_csv(os.path.join(model_dir, "result.csv"))
-    test = (pl.scan_csv(cfg["data_path"], infer_schema_length=0)
-            .filter(pl.col(sc) == "test")
-            .select(ID_COLUMNS + ["sample"] + targets)
-            .collect())
+    test = _load_split_rows(cfg["data_path"], cfg, "test", ID_COLUMNS + ["sample"] + targets)
     if test.height != res.height:
         sys.exit(f"row mismatch: {res.height} predictions vs {test.height} test rows in {cfg['data_path']}")
     smp = test["sample"].to_numpy().astype(str)
@@ -78,10 +95,10 @@ def load_result_csv(path, targets):
     return true, pred
 
 
-def scan_test_ids(data_path, split_column):
+def scan_test_ids(data_path, split_column, hash_split=None):
     """(rows, unique event IDs, sample labels) of the dataset's test rows, in file order."""
-    test = (pl.scan_csv(data_path, infer_schema_length=0).filter(pl.col(split_column) == "test")
-            .select(ID_COLUMNS + ["sample"]).collect())
+    test = _load_split_rows(data_path, {"split_column": split_column, "hash_split": hash_split},
+                            "test", ID_COLUMNS + ["sample"])
     return test.height, test.select(ID_COLUMNS).n_unique(), test["sample"].to_numpy().astype(str)
 
 

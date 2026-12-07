@@ -1,0 +1,22 @@
+# r17 slot 1: alphaweights (beta=0) + overflow6 with 86/4/10 nested hash_split (+13.1% train data).
+# Same model seed (seed=2) and identical 4% valid set (0.20 <= u < 0.24) as r16_alphaW_seed2.
+trial: r17_b2n-s23merged-alphaweights-overflow6-split86
+status: planned
+baseline: r16_b2n-s23merged-alphaweights-overflow6-seed2
+hypothesis: >-
+  Reclaiming half of the 20% test split into training (86/4/10 via deterministic hash_split with
+  valid pinned to [0.20, 0.24) and nested test [0, 0.10)) adds +13.1% training events while keeping
+  matched_val identical to r16_alphaW_seed2 and enabling exact apples-to-apples re-scoring on the
+  nested 10% test set.
+horns: [fhc]
+overrides:
+  split_column: null
+add:
+  hash_split:
+    seed: 20261029
+    test: 0.10
+    valid_start: 0.20
+    valid: 0.04
+resources:
+  mem: 80G
+  time: "16:00:00"

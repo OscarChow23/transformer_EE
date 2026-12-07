@@ -57,7 +57,7 @@ def trial_root(trial):
 
 TRIAL_RE = re.compile(r"^r\d{2}[a-z]?(_[A-Za-z0-9._-]+)?$")
 IDENTITY_KEYS = ("save_path", "model_phys_name")
-TEST_SET_KEYS = ("data_path", "split_column", "target")  # changing these changes what is measured
+TEST_SET_KEYS = ("data_path", "split_column", "hash_split", "target")  # changing these changes what is measured
 SPEC_KEYS = {"trial", "status", "baseline", "hypothesis", "horns", "imported", "overrides",
              "horn_overrides", "add", "resources"}
 DEFAULT_RESOURCES = {"mem": "80G", "time": "08:00:00", "cpus": 12, "partition": "normalrun"}

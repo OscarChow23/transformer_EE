@@ -285,7 +285,19 @@ def check_effective(args, base, cfg, prov, mhash, argv, rep, config_dir, runs_di
         rep.add("INFO", S, f"CLI flags that DO override JSON: {', '.join(over)}. Keys changed vs JSON: " +
                 (", ".join(f"`{k}` {a}→{b}" for k, (a, b) in changed.items()) or "none"))
     sc = cfg.get("split_column")
-    if sc:
+    hs = cfg.get("hash_split")
+    if sc and hs:
+        rep.add("FAIL", S, "config sets both split_column and hash_split (mutually exclusive).")
+    elif hs:
+        load_py = open(os.path.join(rep.facts["code_dir"], "transformer_ee", "dataloader", "load.py")).read()
+        if 'config.get("hash_split")' not in load_py:
+            rep.add("FAIL", S, f"config sets hash_split={hs!r} but the checked-out load.py does not support it.")
+        else:
+            rep.add("PASS", S, f"split computed from hash_split {hs} (loader support present); test_size/valid_size unused.")
+        for k in ("test_size", "valid_size"):
+            if k in base:
+                rep.add("WARN", S, f"`{k}` is in the JSON but ignored because hash_split is set.")
+    elif sc:
         load_py = open(os.path.join(rep.facts["code_dir"], "transformer_ee", "dataloader", "load.py")).read()
         if 'config.get("split_column")' not in load_py:
             rep.add("FAIL", S, f"config sets split_column={sc!r} but the checked-out load.py does not support it "
@@ -298,8 +310,8 @@ def check_effective(args, base, cfg, prov, mhash, argv, rep, config_dir, runs_di
     else:
         for k in ("test_size", "valid_size"):
             if k not in base:
-                rep.add("FAIL", S, f"`{k}` missing and no split_column.")
-    for k in ("test_size", "valid_size") if not sc else ():
+                rep.add("FAIL", S, f"`{k}` missing and no split_column/hash_split.")
+    for k in ("test_size", "valid_size") if not (sc or hs) else ():
         if dget(cfg, k) in (0, 0.0):
             rep.add("FAIL", S, f"`{k}` = 0 → empty split (load.py slices `[n - 0:]`).")
     model_dir = os.path.join(cfg["save_path"], "model_" + mhash)
@@ -471,8 +483,20 @@ def scan_data(cfg, rep, tmpdir, max_rows, overlap_files):
                 for s, n in df.group_by("sample").len().iter_rows():
                     samples[s] = samples.get(s, 0) + n
             sc = cfg.get("split_column")
-            if sc and sc in header:
-                by = ["sample", sc] if "sample" in header else [sc]
+            hs = cfg.get("hash_split")
+            split_col_active = None
+            if hs and has_ids:
+                code_dir = rep.facts["code_dir"]
+                if code_dir not in sys.path:
+                    sys.path.insert(0, code_dir)
+                from transformer_ee.utils.event_hash import assign_hash_split  # pylint: disable=C0415
+
+                df = df.with_columns(pl.Series("_hash_split", assign_hash_split(df, hs)))
+                split_col_active = "_hash_split"
+            elif sc and sc in header:
+                split_col_active = sc
+            if split_col_active:
+                by = ["sample", split_col_active] if "sample" in header else [split_col_active]
                 for r in df.group_by(by).len().iter_rows():
                     k_ = tuple(r[:-1])
                     split_counts[k_] = split_counts.get(k_, 0) + r[-1]
@@ -481,14 +505,14 @@ def scan_data(cfg, rep, tmpdir, max_rows, overlap_files):
             for t in tgt:
                 tvals[t].append(df[t].cast(pl.Float64, strict=False).to_numpy())
             if cap:
-                supervision = df.filter(pl.col(sc).is_in(["train", "valid"])) if sc and sc in header else df
+                supervision = df.filter(pl.col(split_col_active).is_in(["train", "valid"])) if split_col_active else df
                 for t in cap_values:
                     cap_values[t].append(supervision[t].cast(pl.Float64).to_numpy())
-            if sc and sc in header and "sample" in header:  # the rows the loader fits its weighter on
-                tr = df.filter(pl.col(sc) == "train")
+            if split_col_active and "sample" in header:  # the rows the loader fits its weighter on
+                tr = df.filter(pl.col(split_col_active) == "train")
                 train_fit.append((tr[tgt[0]].cast(pl.Float64, strict=False).to_numpy(), tr["sample"].to_numpy()))
                 if cfg.get("sampler") or cfg.get("weight", {}).get("name") == "SamplerMatchedWeights":  # matched/eval valid weights
-                    va = df.filter(pl.col(sc) == "valid")
+                    va = df.filter(pl.col(split_col_active) == "valid")
                     valid_fit.append((va[tgt[0]].cast(pl.Float64, strict=False).to_numpy(), va["sample"].to_numpy()))
             base_len = None
             for c in vec:
@@ -565,7 +589,7 @@ def scan_data(cfg, rep, tmpdir, max_rows, overlap_files):
             if raw.size:
                 capped = capped_energy(raw, cap)
                 cuts = [0, .01, .5, .99, 1]
-                population = "train + valid" if cfg.get("split_column") else "all rows before random split"
+                population = "train + valid" if (cfg.get("split_column") or cfg.get("hash_split")) else "all rows before random split"
                 rep.add("INFO", "Targets & weights", f"{name}, {population}, quantiles [0,1,50,99,100]%: "
                         f"raw {np.quantile(raw, cuts).round(3).tolist()}, "
                         f"capped {np.quantile(capped, cuts).round(3).tolist()}; test labels always use raw truth.")
@@ -590,7 +614,25 @@ def scan_data(cfg, rep, tmpdir, max_rows, overlap_files):
         # split
         n = kept
         sc = cfg.get("split_column")
-        if sc:
+        hs = cfg.get("hash_split")
+        if hs:
+            if not has_ids:
+                rep.add("FAIL", "Split", "hash_split requires event ID columns (run, subrun, cycle, evt); not found.")
+            else:
+                tot = {}
+                for k_, v in split_counts.items():
+                    tot[k_[-1]] = tot.get(k_[-1], 0) + v
+                rep.facts["split"] = tot
+                lines = []
+                for smp in sorted({k_[0] for k_ in split_counts if len(k_) == 2}):
+                    ns = {k_[1]: v for k_, v in split_counts.items() if len(k_) == 2 and k_[0] == smp}
+                    t = sum(ns.values())
+                    lines.append(f"sample {smp}: " + ", ".join(f"{lab} {ns.get(lab, 0)} ({ns.get(lab, 0) / t:.1%})"
+                                                                for lab in ("train", "valid", "test")))
+                rep.add("INFO", "Split", f"split from hash_split {hs} (file order kept): total " +
+                        ", ".join(f"{lab} {tot.get(lab, 0)}" for lab in ("train", "valid", "test")) +
+                        ("; " + "; ".join(lines) if lines else ""))
+        elif sc:
             if sc not in header:
                 rep.add("FAIL", "Split", f"split_column `{sc}` is not a column of the file.")
             else:
@@ -613,10 +655,10 @@ def scan_data(cfg, rep, tmpdir, max_rows, overlap_files):
         if cfg.get("subsample"):  # this scan does not apply the loader's subsample cut, so flag that its counts are pre-cut
             rep.add("WARN", "Split", f"subsample {cfg['subsample']}: the counts and weights above are BEFORE this cut; "
                                      "the loader drops those rows (job log line `subsample dropped:`).")
-        ts, vs = (cfg.get("test_size"), cfg.get("valid_size")) if not sc else (0, 0)
+        ts, vs = (cfg.get("test_size"), cfg.get("valid_size")) if not (sc or hs) else (0, 0)
         nt = int(n * ts) if isinstance(ts, float) else ts
         nv = int(n * vs) if isinstance(vs, float) else vs
-        if not sc:
+        if not (sc or hs):
             rep.facts["split"] = {"train": n - nt - nv, "valid": nv, "test": nt}
             rep.add("INFO", "Split", f"loader split (row shuffle, seed {cfg.get('seed')}): train {n - nt - nv}, valid {nv}, "
                                      f"test {nt}. No event grouping or stratification.")

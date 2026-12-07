@@ -48,10 +48,7 @@ def plot_flattening(cfg, code_dir, out):
     from transformer_ee.utils.weights import create_weighter  # pylint: disable=C0415
 
     t0 = cfg["target"][0]
-    train = (pl.scan_csv(cfg["data_path"], infer_schema_length=0)
-             .filter(pl.col(cfg["split_column"]) == "train")
-             .select(["sample", t0])
-             .collect())
+    train = data._load_split_rows(cfg["data_path"], cfg, "train", ["sample", t0])
     y = train[t0].cast(pl.Float64).to_numpy()
     smp = train["sample"].to_numpy().astype(str)
     wt = create_weighter(cfg, y, sample=smp)
@@ -222,8 +219,8 @@ def main():
     a = p.parse_args()
 
     cfg = json.load(open(a.config))
-    if not cfg.get("split_column"):
-        sys.exit("config has no split_column; per-sample matching needs the split file")
+    if not (cfg.get("split_column") or cfg.get("hash_split")):
+        sys.exit("config has neither split_column nor hash_split; per-sample matching needs a frozen split")
     targets = cfg["target"]
     style.use()
     if a.flattening_only:
@@ -244,7 +241,8 @@ def main():
         conditional_maps(true["trueE"], pred["trueE"], smp, out)
         paths = [__file__, a.config, os.path.join(model_dir, "input.json"),
                  os.path.join(model_dir, "result.csv"), os.path.join(model_dir, "best_model.zip")]
-        provenance = dict(model_dir=model_dir, data_path=cfg["data_path"], split_column=cfg["split_column"],
+        provenance = dict(model_dir=model_dir, data_path=cfg["data_path"], split_column=cfg.get("split_column"),
+                          **({"hash_split": cfg["hash_split"]} if cfg.get("hash_split") else {}),
                           category_counts={k: int((smp == k).sum()) for k in ("1", "2", "3")},
                           aligned_targets=targets, hashes={os.path.abspath(p): data.sha256_file(p) for p in paths},
                           code=data.code_version(), config=cfg,

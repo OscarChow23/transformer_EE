@@ -1,0 +1,14 @@
+# r17 slot 2: alphaweights (beta=0) + overflow6 seed 3 on standard 76/4/20 split (75 ep).
+trial: r17_b2n-s23merged-alphaweights-overflow6-seed3
+status: planned
+baseline: r16_b2n-s23merged-alphaweights-overflow6-seed2
+hypothesis: >-
+  Second full 75-epoch seed (seed=3) of alphaweights + overflow6 on the standard 76/4/20 split
+  to verify that r16_alphaW_seed2 (-1.14 raw / -1.23 w7) is representative rather than a lucky seed
+  and to separate seed variance from the +13.1% extra-data effect in r17_split86.
+horns: [fhc]
+overrides:
+  seed: 3
+resources:
+  mem: 80G
+  time: "14:00:00"
