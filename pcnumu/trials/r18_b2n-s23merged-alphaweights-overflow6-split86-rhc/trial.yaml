@@ -1,0 +1,23 @@
+# r18 Slurm slot 4: weighting finalist (alphaW, beta=0) in RHC at 86/4/10.
+# A/B against the EAF RHC root (seed 1, 76/4/20): same seed; changes are the split and the
+# data_path (same RHC CSV, spacuda001 copy instead of the EAF copy). Hardware also differs.
+trial: r18_b2n-s23merged-alphaweights-overflow6-split86-rhc
+status: planned
+baseline: r17_b2n-s23merged-alphaweights-overflow6
+hypothesis: >-
+  The FHC 86/4/10 effect on alphaW (lower O, higher Res13) also appears in RHC (+13.2% training
+  events, identical RHC 4% valid set), and this run gives the RHC half of the apples-to-apples
+  finalist comparison against sqrtw at 86/4/10.
+horns: [rhc]
+overrides:
+  data_path: /data/nova/chow/transformerEE/datasets/mprod6_1/training_v3/derived/dataset_transformer_ee_fd_rhc_nonswap_training_v3_split_v3features.csv
+  split_column: null
+add:
+  hash_split:
+    seed: 20261029
+    test: 0.10
+    valid_start: 0.20
+    valid: 0.04
+resources:
+  mem: 80G
+  time: "16:00:00"

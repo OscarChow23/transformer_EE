@@ -1,0 +1,15 @@
+# r18 Slurm slot 2: second seed (seed=3) of the weighting finalist at 86/4/10.
+# Exact A/B against r17_alphaW_split86 (seed=2); only the seed changes.
+trial: r18_b2n-s23merged-alphaweights-overflow6-split86-seed3
+status: planned
+baseline: r17_b2n-s23merged-alphaweights-overflow6-split86
+hypothesis: >-
+  A second seed (seed=3) of alphaweights + overflow6 at 86/4/10 tests whether the lower O
+  (11.7% -> 6.4-7.2%) and higher Res13 (12.96% -> 13.36%) of r17_alphaW_split86 (seed=2) are a
+  split effect rather than seed variance (76/4/20 seed spread: ~1.4 pts in O, ~0.1 in Res13).
+horns: [fhc]
+overrides:
+  seed: 3
+resources:
+  mem: 80G
+  time: "16:00:00"

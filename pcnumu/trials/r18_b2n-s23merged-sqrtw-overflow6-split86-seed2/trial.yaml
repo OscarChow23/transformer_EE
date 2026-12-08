@@ -1,0 +1,14 @@
+# r18 EAF slot: second seed (seed=2) of the sampling finalist at 86/4/10, launched by hand on EAF.
+# Exact A/B against r18_sqrtw_split86 (seed=3); only the seed changes (hardware differs on EAF).
+trial: r18_b2n-s23merged-sqrtw-overflow6-split86-seed2
+status: planned
+baseline: r18_b2n-s23merged-sqrtw-overflow6-split86
+hypothesis: >-
+  A second seed (seed=2) of sqrtw at 86/4/10 separates the split effect from seed variance and
+  gives each finalist two seeds at 86/4/10, matching r18_alphaW_split86_seed3.
+horns: [fhc]
+overrides:
+  seed: 2
+resources:
+  mem: 80G
+  time: "16:00:00"

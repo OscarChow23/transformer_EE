@@ -1,0 +1,42 @@
+# r18 Slurm slot 3: sampling finalist (sqrtw, hybrid_beta=0.5) in RHC at 86/4/10.
+# Built from the RHC alphaW root by applying the full FHC alphaW -> sqrtw_seed3 diff (weights,
+# sampler, 60 ep, P=10.0/peak 5.0, seed 3), so it should equal r18_sqrtw_split86 FHC except
+# data_path (and log_valid_full, a no-op for sampler runs, which always log valid_full).
+trial: r18_b2n-s23merged-sqrtw-overflow6-split86-rhc
+status: planned
+baseline: r17_b2n-s23merged-alphaweights-overflow6
+hypothesis: >-
+  The FHC sampling finalist recipe (sqrtw hybrid_beta=0.5, seed 3) at the 86/4/10 nested
+  hash_split (+13.2% RHC training events, identical RHC 4% valid set) carries over to RHC and
+  gives the RHC half of the apples-to-apples finalist comparison against alphaW at 86/4/10.
+horns: [rhc]
+overrides:
+  data_path: /data/nova/chow/transformerEE/datasets/mprod6_1/training_v3/derived/dataset_transformer_ee_fd_rhc_nonswap_training_v3_split_v3features.csv
+  seed: 3
+  split_column: null
+  model.epochs: 60
+  checkpointing.keep_last_n_epoch_checkpoints: 60
+  lr_scheduler.period_epochs: 10.0
+  lr_scheduler.peak_epoch: 5.0
+  weight.name: PerSampleFlatWeights
+  weight.kwargs:
+    per_sample:
+      '1': {lo: 1.0, hi: 5.0, ease: 3.0, alpha: 0.05}
+      '2': {lo: 1.0, hi: 5.0, ease: 3.0, alpha: 0.02}
+      '3': {lo: 1.0, hi: 5.0, ease: 3.0, alpha: 0.02}
+add:
+  sampler:
+    target: edges
+    edges: {'1': 5, '23': 8}
+    method: B2n
+    merge_samples:
+    - [2, 3]
+    hybrid_beta: 0.5
+  hash_split:
+    seed: 20261029
+    test: 0.10
+    valid_start: 0.20
+    valid: 0.04
+resources:
+  mem: 80G
+  time: "16:00:00"

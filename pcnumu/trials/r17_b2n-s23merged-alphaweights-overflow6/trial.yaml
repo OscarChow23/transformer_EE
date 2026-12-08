@@ -1,0 +1,14 @@
+# Root trial (RHC only): r17 alphaweights + overflow6 RHC, trained on EAF 7-8 Dec 2026 outside the
+# Slurm loop (75 ep, seed 1, 76/4/20 split_column). Its config equals r16_alphaW_seed2 FHC except
+# data_path (RHC CSV, EAF path) and seed (1). Imported verbatim from the saved input.json and pinned
+# by sha256 so RHC trials have a baseline; the FHC chain since r11 has no RHC horn.
+trial: r17_b2n-s23merged-alphaweights-overflow6
+status: done
+hypothesis: >-
+  Carrying the FHC alphaweights + overflow6 recipe (beta=0, s23merged B2n, 1-sided overflow6 MAPE)
+  unchanged into RHC gives a working RHC estimator and the RHC 76/4/20 reference for later trials.
+horns: [rhc]
+imported:
+  rhc:
+    path: /data/nova/chow/pcnumu-runs/r17/r17_b2n-s23merged-alphaweights-overflow6/rhc/model_19729f00945e3166e19228dd9e36af00/input.json
+    sha256: 8c88c0304b65e5839fb063b16663b72b9761f7110d1f143c5b31844b1c8bbd4e
